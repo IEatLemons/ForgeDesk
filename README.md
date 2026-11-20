@@ -29,6 +29,12 @@ It organizes work around projects first, then repositories, people, environments
 
 Railway Native OAuth 注册、回调配置和 Token 兼容说明见 [Railway 对接指南](docs/railway-integration.md)。
 
+## 系统清理
+
+在“工具箱 → 本机诊断 → 系统清理”中，选择目录和最小文件大小（默认用户目录、100 MB），点击“扫描并用 Codex 分析”。工具复用当前内置 Codex 账号，仅发送路径、大小和修改时间分析用途与清理风险，按大小列出最多 200 个文件；Codex 不可用时保留清单并支持重试分析。
+
+每个文件都要点击“逐个确认删除”，并在独立的系统对话框中确认完整路径后，才会移到废纸篓。取消会保留文件；扫描后发生变化的文件必须重新扫描。系统目录、凭据、应用包和符号链接会跳过。文件可在废纸篓中恢复，清空废纸篓后才会释放空间。扫描结果在当前窗口内保留，关闭窗口后需重新扫描。
+
 ## Development
 
 ```bash

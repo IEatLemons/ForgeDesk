@@ -1,4 +1,6 @@
 import { readProjectDirectorySummaries } from './project-directory-summaries'
+import { SystemCleanupService } from './system-cleanup'
+import type { SystemCleanupStartInput, SystemCleanupTrashInput } from '../shared/system-cleanup'
 import { migrateProjectServiceOwnership } from './project-service-ownership.js'
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Notification, powerMonitor, safeStorage, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import { RailwayOAuthManager, getRailwayOAuthManager } from './railway-oauth'
@@ -22,7 +24,7 @@ import { requestCommitMessageSuggestion, type CommitMessageSuggestion } from './
 import { requestConflictResolutionSuggestion, type ConflictResolutionSuggestion } from './ai-conflict-assistant'
 import { requestReleaseSuggestion, type ReleaseSuggestion } from './ai-release-assistant'
 import { getRedactedAiSettings, readAiSettingsFile, writeAiSettingsFile, type AiSettings, type RedactedAiSettings } from './ai-settings'
-import { findLocalAiCommand, inspectAiRuntime, inspectCodexRuntime, type AiRuntimeStatus } from './ai-runtime'
+import { findLocalAiCommand, inspectAiRuntime, inspectCodexRuntime, requestAiText, type AiRuntimeStatus } from './ai-runtime'
 import {
   codexInstallUrl,
   detectCodexProvider,
@@ -8947,6 +8949,60 @@ ipcMain.handle('tools:rsa-private-keys:update', async (_event, input: RsaPrivate
 
 ipcMain.handle('tools:rsa-private-keys:delete', async (_event, id: string): Promise<RsaPrivateKeyRecord[]> => {
   return deleteRsaPrivateKeyRecord(getDatabase(), id)
+})
+
+const systemCleanupServices = new Map<number, SystemCleanupService>()
+function systemCleanupFor(event: IpcMainInvokeEvent): SystemCleanupService {
+  let service = systemCleanupServices.get(event.sender.id)
+  if (!service) {
+    service = new SystemCleanupService([app.getPath('userData')])
+    const senderId = event.sender.id
+    systemCleanupServices.set(senderId, service)
+    event.sender.once('destroyed', () => {
+      systemCleanupServices.get(senderId)?.cancel()
+      systemCleanupServices.delete(senderId)
+    })
+  }
+  return service
+}
+
+async function analyzeSystemCleanup(service: SystemCleanupService): Promise<void> {
+  await service.analyze(async messages => {
+    const codexHome = await resolveCodexHome(app.getPath('userData'))
+    return requestAiText({
+      settings: { enabled: true, provider: 'codex-cli', model: '', apiKey: '', baseUrl: '', temperature: 0.2 },
+      localEnvironment: { ...process.env, CODEX_HOME: codexHome },
+      messages
+    })
+  })
+}
+
+ipcMain.handle('tools:system-cleanup:snapshot', event => systemCleanupFor(event).getSnapshot())
+ipcMain.handle('tools:system-cleanup:start', async (event, input: SystemCleanupStartInput) => {
+  const service = systemCleanupFor(event)
+  await service.scan(input)
+  if (service.getSnapshot().status === 'completed') await analyzeSystemCleanup(service)
+  return service.getSnapshot()
+})
+ipcMain.handle('tools:system-cleanup:analyze', async event => {
+  const service = systemCleanupFor(event)
+  await analyzeSystemCleanup(service)
+  return service.getSnapshot()
+})
+ipcMain.handle('tools:system-cleanup:cancel', event => { systemCleanupFor(event).cancel() })
+ipcMain.handle('tools:system-cleanup:trash', async (event, input: SystemCleanupTrashInput) => {
+  const service = systemCleanupFor(event)
+  const trashed = await service.trash(input, async file => {
+    const parent = BrowserWindow.fromWebContents(event.sender)
+    if (!parent || parent.isDestroyed()) throw new Error('清理窗口已关闭')
+    const result = await dialog.showMessageBox(parent, {
+      type: 'warning', title: '确认清理这个文件', message: `将 ${basename(file.path)} 移到废纸篓？`,
+      detail: `完整路径：${file.path}\n大小：${(file.sizeBytes / 1024 ** 2).toFixed(1)} MB\n修改时间：${file.modifiedAt}\n\n分析建议：${file.reason}\n\n请确认文件用途。此操作仅处理这一个文件，可从系统废纸篓恢复；清空废纸篓后才会释放空间。`,
+      buttons: ['取消，保留文件', '确认移到废纸篓'], defaultId: 0, cancelId: 0, noLink: true
+    })
+    return result.response === 1
+  }, path => shell.trashItem(path))
+  return { cancelled: !trashed, snapshot: service.getSnapshot() }
 })
 
 ipcMain.handle('tools:cli-environment:inspect', async (): Promise<CliEnvironmentSnapshot> => inspectCliEnvironment())
