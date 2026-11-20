@@ -432,6 +432,7 @@ import { ProjectTasksPanel } from './project-tasks-panel'
 import { OverviewDashboard } from './overview-dashboard'
 import { MarketNewsDashboard } from './market-news-dashboard'
 import { SystemMonitorPanel } from './system-monitor-panel'
+import { SystemCleanupPanel } from './system-cleanup-panel'
 import { SystemInfoPanel } from './system-info-panel'
 import { AppSystemMonitorStatus, AppTitleBar, CodexStatusControl } from './app-titlebar'
 import {
@@ -20577,7 +20578,7 @@ function createCustomPasswordToolItem(input: {
 }
 
 type PasswordWorkflowMode = 'preset' | 'custom'
-type ToolKey = 'password' | 'file' | 'rsa' | 'excel' | 'cli-environment'
+type ToolKey = 'password' | 'file' | 'rsa' | 'excel' | 'cli-environment' | 'system-cleanup'
 type ExcelToolKey = 'monthly-performance'
 
 type RsaPrivateKeyGenerationForm = {
@@ -20690,6 +20691,10 @@ function ToolsPanel(): JSX.Element {
   const [activeTool, setActiveTool] = useState<ToolKey | null>(null)
   const [activeCategory, setActiveCategory] = useState<'all' | 'security' | 'development' | 'data'>('all')
 
+  if (activeTool === 'system-cleanup') {
+    return <SystemCleanupPanel onBack={() => setActiveTool(null)} />
+  }
+
   if (activeTool === 'password') {
     return <PasswordGeneratorTool onBack={() => setActiveTool(null)} />
   }
@@ -20765,6 +20770,15 @@ function ToolsPanel(): JSX.Element {
       categoryLabel: '开发效率',
       icon: <CodeOutlined />,
       accent: 'blue'
+    },
+    {
+      key: 'system-cleanup',
+      title: '系统清理',
+      description: '扫描磁盘大文件，借助 Codex 分析用途与风险，逐个确认后移到废纸篓。',
+      category: 'development',
+      categoryLabel: '本机诊断',
+      icon: <DeleteOutlined />,
+      accent: 'green'
     }
   ]
   const visibleToolEntries = activeCategory === 'all' ? toolEntries : toolEntries.filter((entry) => entry.category === activeCategory)
@@ -23512,6 +23526,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
         if (route.page === 'docs') return <OaDocsPanel onOpenSettings={()=>openSettingsModule('oa')} />
         if (route.page === 'news') return <MarketNewsDashboard />
         if (route.page === 'system-monitor') return <SystemMonitorPanel onBack={backToTools} />
+        if (route.page === 'system-cleanup') return <SystemCleanupPanel onBack={backToTools} />
         if (route.page === 'system-info') return <SystemInfoPanel onBack={backToTools} />
         const category = findDirectory(TOOL_DIRECTORY, route.page)
         return <DirectoryLanding title={category?.label ?? '工具箱'} items={category?.children ?? TOOL_DIRECTORY} onSelect={page=>page==='terminal'?setActiveKey('terminal'):navigation.go(globalPage('toolbox',page))} />

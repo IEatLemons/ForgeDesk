@@ -2873,6 +2873,11 @@ type MarketDataSnapshot = {
 
 interface Window {
   forgeDesk: import('../../shared/project-directory').ProjectDirectoryApi & { onTaskFocus: (listener: (id: string) => void) => () => void } & import('../../shared/task-workspace').TaskWorkspaceApi & import('../../shared/project-operations').ProjectOperationsApi & {
+    getSystemCleanupSnapshot: () => Promise<import('../../shared/system-cleanup').SystemCleanupSnapshot>
+    startSystemCleanup: (input: import('../../shared/system-cleanup').SystemCleanupStartInput) => Promise<import('../../shared/system-cleanup').SystemCleanupSnapshot>
+    analyzeSystemCleanup: () => Promise<import('../../shared/system-cleanup').SystemCleanupSnapshot>
+    cancelSystemCleanup: () => Promise<void>
+    trashSystemCleanupFile: (input: import('../../shared/system-cleanup').SystemCleanupTrashInput) => Promise<import('../../shared/system-cleanup').SystemCleanupTrashResult>
     listProjects: () => Promise<WorkspaceSnapshot>
     setProjectArchived: (input: { id: string; archived: boolean }) => Promise<WorkspaceSnapshot>
     onWorkspaceUpdated: (listener:(snapshot:WorkspaceSnapshot)=>void)=>()=>void

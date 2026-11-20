@@ -12,7 +12,7 @@ describe('production workspace navigation', () => {
     assert.deepEqual(directoryParents(PROJECT_DIRECTORY,'tasks'), [])
     assert.ok(validRoute({ ...globalPage('tasks'), taskScope: 'mine' }))
     assert.ok(validRoute({ ...projectPage('p', 'tasks'), entityId: 'task-1' }))
-    for (const page of ['password','rsa','excel','env-diff','cli-environment','docs','news','system-monitor','system-info']) assert.ok(validRoute(globalPage('toolbox',page)))
+    for (const page of ['password','rsa','excel','env-diff','cli-environment','docs','news','system-monitor','system-cleanup','system-info']) assert.ok(validRoute(globalPage('toolbox',page)))
   })
   it('defaults to projects and preserves overview and task links',()=>{
     assert.deepEqual(createWorkspaceHistory().entries,[globalPage('projects')])
