@@ -1,3 +1,6 @@
+import { getRailwayOAuthManager, migrateRailwayOAuthTable } from './railway-oauth.js'
+import type { RailwayOAuthSummary } from '../shared/railway-oauth.js'
+import { emptyServiceOperations, operationsRefreshMs, type ProjectOperations, type ServiceOperationsState, type OperationsSource } from '../shared/project-operations.js'
 import {
   addVercelProjectDomain,
   cancelRailwayDeployment,
@@ -8,16 +11,21 @@ import {
   deployRailwayServiceInstance,
   inspectVercelDomainConfig,
   listRailwayDeployments,
+  listRailwayServiceDomains,
   listRailwayProjectEnvVars,
   listVercelDeployments,
   listVercelProjectEnvVars,
   promoteVercelDeployment,
   readRailwayDeployment,
   readRailwayDeploymentLogs,
-  readRailwayEnvironmentLogs,
+  readRailwayRuntimeLogs,
   readVercelDeploymentLogs,
   readVercelEnvVar,
   readVercelRuntimeLogs,
+  readVercelProductionDeployment,
+  readVercelServiceEnvironments,
+  readVercelServiceDomains,
+  readRailwayServiceEnvironments,
   redeployRailwayDeployment,
   redeployVercelDeployment,
   removeVercelProjectDomain,
@@ -77,6 +85,7 @@ export type ServiceConnectionInput = {
   teamId?: string
   workspaceId?: string
   railwayTokenType?: RailwayTokenType
+  authMethod?: 'token' | 'oauth'
 }
 
 export type ServiceConnectionRecord = {
@@ -86,6 +95,8 @@ export type ServiceConnectionRecord = {
   name: string
   token: string
   tokenConfigured: boolean
+  authMethod?: 'token' | 'oauth'
+  oauth?: RailwayOAuthSummary
   teamId: string
   workspaceId: string
   railwayTokenType: RailwayTokenType
@@ -234,6 +245,7 @@ export type ServiceDeploymentActionInput = {
 export type VercelDeploymentActionInput = ServiceDeploymentActionInput
 
 export type ServiceExternalProjectAliasInput = {
+  projectId?: string
   provider: ServiceProviderType
   externalProjectId: string
   alias?: string
@@ -323,6 +335,13 @@ export function classifyServiceMonitorStatus(statusCode: number, errorMessage = 
 
 export function migrateServiceMonitoringTables(db: DatabaseLike): void {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS service_monitoring_migrations (version INTEGER PRIMARY KEY);
+
+    CREATE TABLE IF NOT EXISTS project_service_operations (
+      service_id TEXT PRIMARY KEY REFERENCES global_services(id) ON DELETE CASCADE,
+      state_json TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS service_connections (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL,
@@ -520,7 +539,7 @@ export function migrateServiceMonitoringTables(db: DatabaseLike): void {
 
     INSERT OR IGNORE INTO global_service_connections (id, provider, name, token, team_id, workspace_id, railway_token_type, created_at, updated_at)
     SELECT id, provider, name, token, team_id, workspace_id, railway_token_type, created_at, updated_at
-    FROM service_connections;
+    FROM service_connections WHERE NOT EXISTS (SELECT 1 FROM service_monitoring_migrations WHERE version = 1);
 
     INSERT OR IGNORE INTO global_services (
       id, provider, connection_id, repository_id, name, external_project_id, external_service_id,
@@ -528,12 +547,12 @@ export function migrateServiceMonitoringTables(db: DatabaseLike): void {
     )
     SELECT id, provider, connection_id, repository_id, name, external_project_id, external_service_id,
       default_environment, health_path, enabled, last_synced_at, created_at, updated_at
-    FROM project_services;
+    FROM project_services WHERE NOT EXISTS (SELECT 1 FROM service_monitoring_migrations WHERE version = 1);
 
     INSERT OR IGNORE INTO project_service_bindings (project_id, service_id, repository_id, created_at, updated_at)
     SELECT project_id, id, repository_id, created_at, updated_at
     FROM project_services
-    WHERE project_id != '';
+    WHERE project_id != '' AND NOT EXISTS (SELECT 1 FROM service_monitoring_migrations WHERE version = 1);
 
     INSERT OR IGNORE INTO global_service_environments (
       id, service_id, provider, name, external_environment_id, status, deployment_status,
@@ -541,7 +560,7 @@ export function migrateServiceMonitoringTables(db: DatabaseLike): void {
     )
     SELECT id, service_id, provider, name, external_environment_id, status, deployment_status,
       latest_deployment_id, latest_deployment_url, latest_commit, updated_at
-    FROM service_environments;
+    FROM service_environments WHERE NOT EXISTS (SELECT 1 FROM service_monitoring_migrations WHERE version = 1);
 
     INSERT OR IGNORE INTO global_service_domains (
       id, service_id, environment_id, environment_name, domain, url, kind, enabled,
@@ -549,7 +568,7 @@ export function migrateServiceMonitoringTables(db: DatabaseLike): void {
     )
     SELECT id, service_id, environment_id, environment_name, domain, url, kind, enabled,
       last_status, last_status_code, last_response_ms, last_checked_at, last_error, created_at, updated_at
-    FROM service_domains;
+    FROM service_domains WHERE NOT EXISTS (SELECT 1 FROM service_monitoring_migrations WHERE version = 1);
 
     INSERT OR IGNORE INTO global_service_monitor_checks (id, service_id, domain_id, status, status_code, response_ms, checked_at, error_message)
     SELECT checks.id, checks.service_id, global_domains.id, checks.status, checks.status_code, checks.response_ms, checks.checked_at, checks.error_message
@@ -559,7 +578,10 @@ export function migrateServiceMonitoringTables(db: DatabaseLike): void {
     INNER JOIN global_service_domains global_domains
       ON global_domains.service_id = checks.service_id
       AND global_domains.domain = legacy_domains.domain
-      AND global_domains.environment_name = legacy_domains.environment_name;
+      AND global_domains.environment_name = legacy_domains.environment_name
+    WHERE NOT EXISTS (SELECT 1 FROM service_monitoring_migrations WHERE version = 1);
+
+    INSERT OR IGNORE INTO service_monitoring_migrations (version) VALUES (1);
 
     CREATE INDEX IF NOT EXISTS idx_project_services_project ON project_services(project_id);
     CREATE INDEX IF NOT EXISTS idx_service_domains_project ON service_domains(project_id);
@@ -570,6 +592,11 @@ export function migrateServiceMonitoringTables(db: DatabaseLike): void {
     CREATE INDEX IF NOT EXISTS idx_global_service_deployments_service_created ON global_service_deployments(service_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_project_service_bindings_project ON project_service_bindings(project_id);
   `)
+
+  addColumnIfMissing(db, 'global_service_connections', 'project_id', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing(db, 'global_services', 'project_id', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing(db, 'global_service_connections', 'auth_method', "TEXT NOT NULL DEFAULT 'token'")
+  migrateRailwayOAuthTable(db)
 
   addColumnIfMissing(db, 'project_services', 'external_project_name', "TEXT NOT NULL DEFAULT ''")
   addColumnIfMissing(db, 'project_services', 'external_project_alias', "TEXT NOT NULL DEFAULT ''")
@@ -587,8 +614,10 @@ function addColumnIfMissing(db: DatabaseLike, table: string, column: string, def
   }
 }
 
-function mapConnectionRow(row: Record<string, unknown>): ServiceConnectionRecord {
+function mapConnectionRow(row: Record<string, unknown>, db?: DatabaseLike): ServiceConnectionRecord {
   const token = String(row.token ?? '')
+  const authMethod = row.auth_method === 'oauth' && row.provider === 'railway' ? 'oauth' : 'token'
+  const oauth = authMethod === 'oauth' && db ? getRailwayOAuthManager(db).summary(String(row.id)) : undefined
 
   return {
     id: String(row.id),
@@ -596,7 +625,9 @@ function mapConnectionRow(row: Record<string, unknown>): ServiceConnectionRecord
     provider: normalizeProvider(String(row.provider)),
     name: String(row.name ?? ''),
     token: '',
-    tokenConfigured: Boolean(token),
+    tokenConfigured: authMethod === 'oauth' ? oauth?.status === 'connected' : Boolean(token),
+    authMethod,
+    ...(oauth ? { oauth } : {}),
     teamId: String(row.team_id ?? ''),
     workspaceId: String(row.workspace_id ?? ''),
     railwayTokenType: normalizeRailwayTokenType(row.railway_token_type),
@@ -605,32 +636,43 @@ function mapConnectionRow(row: Record<string, unknown>): ServiceConnectionRecord
   }
 }
 
-function mapConnectionSecretRow(row: Record<string, unknown>): ServiceConnectionRecord {
+type ServiceConnectionSecret = ServiceConnectionRecord & { resolveToken?: () => Promise<string>; onUnauthorized?: () => void }
+
+function mapConnectionSecretRow(row: Record<string, unknown>, db: DatabaseLike): ServiceConnectionSecret {
   return {
-    ...mapConnectionRow(row),
-    token: String(row.token ?? '')
+    ...mapConnectionRow(row, db),
+    token: row.auth_method === 'oauth' ? '' : String(row.token ?? ''),
+    ...(row.auth_method === 'oauth' ? {
+      resolveToken: () => getRailwayOAuthManager(db).accessToken(String(row.id)),
+      onUnauthorized: () => getRailwayOAuthManager(db).disconnect(String(row.id))
+    } : {})
   }
 }
 
-export function listServiceConnections(db: DatabaseLike): ServiceConnectionRecord[] {
+export function listServiceConnections(db: DatabaseLike, projectId?: string): ServiceConnectionRecord[] {
   return db
     .prepare('SELECT * FROM global_service_connections ORDER BY created_at ASC')
     .all()
-    .map((row) => mapConnectionRow(row as Record<string, unknown>))
+    .filter((row) => projectId === undefined || String((row as Record<string, unknown>).project_id ?? '') === projectId)
+    .map((row) => mapConnectionRow(row as Record<string, unknown>, db))
 }
 
-function getServiceConnectionSecret(db: DatabaseLike, connectionId: string): ServiceConnectionRecord | null {
+function getServiceConnectionSecret(db: DatabaseLike, connectionId: string): ServiceConnectionSecret | null {
   const row = db.prepare('SELECT * FROM global_service_connections WHERE id = ?').get(connectionId) as Record<string, unknown> | undefined
 
-  return row ? mapConnectionSecretRow(row) : null
+  return row ? mapConnectionSecretRow(row, db) : null
 }
 
 export function saveServiceConnection(db: DatabaseLike, input: ServiceConnectionInput): ServiceConnectionRecord {
   const provider = normalizeProvider(input.provider)
   const name = trimText(input.name) || (provider === 'vercel' ? 'Vercel' : 'Railway')
   const editing = input.id ? getServiceConnectionSecret(db, input.id) : null
+  const projectId = trimText(input.projectId) || editing?.projectId || ''
+  if (projectId) assertProjectExists(db, projectId)
+  if (editing?.projectId && editing.projectId !== projectId) throw new Error('不能修改其他项目的平台连接')
   const id = editing?.id ?? input.id ?? createId('service-connection')
-  const token = input.token === undefined ? editing?.token ?? '' : trimText(input.token)
+  const authMethod = provider === 'railway' ? input.authMethod ?? editing?.authMethod ?? 'token' : 'token'
+  const token = authMethod === 'oauth' ? '' : input.token === undefined ? editing?.token ?? '' : trimText(input.token)
   const now = nowIso()
 
   if (editing) {
@@ -650,13 +692,17 @@ export function saveServiceConnection(db: DatabaseLike, input: ServiceConnection
     ).run(id, provider, name, token, trimText(input.teamId), trimText(input.workspaceId), normalizeRailwayTokenType(input.railwayTokenType), now, now)
   }
 
+  db.prepare('UPDATE global_service_connections SET auth_method = ? WHERE id = ?').run(authMethod, id)
+  if (projectId) db.prepare('UPDATE global_service_connections SET project_id = ? WHERE id = ?').run(projectId, id)
+  if (editing?.authMethod === 'oauth' && authMethod !== 'oauth') getRailwayOAuthManager(db).disconnect(id, true)
+
   const row = db.prepare('SELECT * FROM global_service_connections WHERE id = ?').get(id)
 
   if (!row) {
     throw new Error('服务连接保存失败')
   }
 
-  return mapConnectionRow(row as Record<string, unknown>)
+  return mapConnectionRow(row as Record<string, unknown>, db)
 }
 
 function deleteGlobalService(db: DatabaseLike, serviceId: string): void {
@@ -674,6 +720,7 @@ export function deleteServiceConnection(db: DatabaseLike, connectionId: string):
   if (!connection) {
     throw new Error('服务连接不存在')
   }
+  if (connection.authMethod === 'oauth') getRailwayOAuthManager(db).disconnect(connectionId, true)
 
   const services = db.prepare('SELECT id FROM global_services WHERE connection_id = ?').all(connectionId) as Array<Record<string, unknown>>
 
@@ -683,7 +730,7 @@ export function deleteServiceConnection(db: DatabaseLike, connectionId: string):
 
   db.prepare('DELETE FROM global_service_connections WHERE id = ?').run(connectionId)
 
-  return listServiceConnections(db)
+  return listServiceConnections(db, connection.projectId || undefined)
 }
 
 function mapEnvironmentRow(row: Record<string, unknown>): ProjectServiceEnvironmentRecord {
@@ -978,7 +1025,7 @@ export function listProjectServices(db: DatabaseLike, projectId: string): Projec
 
 export function listAllProjectServices(db: DatabaseLike): ProjectServiceRecord[] {
   return db
-    .prepare("SELECT services.*, '' AS bound_project_id, services.repository_id AS bound_repository_id FROM global_services services ORDER BY services.created_at ASC")
+    .prepare("SELECT services.*, services.project_id AS bound_project_id, services.repository_id AS bound_repository_id FROM global_services services ORDER BY services.created_at ASC")
     .all()
     .map((row) => mapServiceRow(db, row as Record<string, unknown>))
 }
@@ -1072,6 +1119,11 @@ export function saveProjectService(db: DatabaseLike, input: ProjectServiceInput)
   }
 
   const editing = input.id ? getProjectService(db, input.id) : null
+  const connection = input.connectionId ? getServiceConnectionSecret(db, input.connectionId) : null
+  const projectId = trimText(input.projectId) || editing?.projectId || connection?.projectId || ''
+  if (editing?.projectId && editing.projectId !== projectId) throw new Error('不能修改其他项目的服务')
+  if (connection?.projectId && connection.projectId !== projectId) throw new Error('请选择当前项目的平台连接')
+  if (connection && connection.provider !== provider) throw new Error('平台连接与服务类型不一致')
   const id = editing?.id ?? input.id ?? createId('project-service')
   const now = nowIso()
   const healthPath = normalizeHealthPath(input.healthPath)
@@ -1129,6 +1181,7 @@ export function saveProjectService(db: DatabaseLike, input: ProjectServiceInput)
     )
   }
 
+  if (projectId) db.prepare('UPDATE global_services SET project_id = ? WHERE id = ?').run(projectId, id)
   const service = getProjectService(db, id)
 
   if (!service) {
@@ -1138,9 +1191,9 @@ export function saveProjectService(db: DatabaseLike, input: ProjectServiceInput)
   const environmentIds = replaceServiceEnvironments(db, service, input.environments ?? [])
   replaceServiceDomains(db, { ...service, healthPath }, input.domains ?? [], environmentIds)
 
-  if (input.projectId) {
-    bindProjectService(db, { projectId: input.projectId, serviceId: id, repositoryId: input.repositoryId })
-    return listProjectServices(db, input.projectId).find((item) => item.id === id) as ProjectServiceRecord
+  if (projectId) {
+    bindProjectService(db, { projectId, serviceId: id, repositoryId: input.repositoryId ?? editing?.repositoryId })
+    return listProjectServices(db, projectId).find((item) => item.id === id) as ProjectServiceRecord
   }
 
   return getProjectService(db, id) as ProjectServiceRecord
@@ -1160,7 +1213,8 @@ export async function createVercelProjectDeploymentService(
   fetcher: ServiceProviderFetch = fetch
 ): Promise<ProjectServiceRecord> {
   const connection = getServiceConnectionSecret(db, input.connectionId)
-  if (!connection?.token) throw new Error('请先配置 Vercel Token')
+  if (!connection?.token && connection?.authMethod !== 'oauth') throw new Error('请先配置 Vercel Token')
+  if (connection.projectId && connection.projectId !== input.projectId) throw new Error('请选择当前项目的平台连接')
 
   const created = await createVercelProject(connection, {
     name: input.name,
@@ -1199,9 +1253,9 @@ export async function deployVercelStaticProjectForService(
 export function bindProjectService(db: DatabaseLike, input: ProjectServiceBindingInput): ProjectServiceRecord[] {
   assertProjectExists(db, input.projectId)
 
-  if (!getProjectService(db, input.serviceId)) {
-    throw new Error('服务不存在')
-  }
+  const service = getProjectService(db, input.serviceId)
+  if (!service) throw new Error('服务不存在')
+  if (service.projectId && service.projectId !== input.projectId) throw new Error('不能绑定其他项目的服务')
 
   const now = nowIso()
 
@@ -1228,11 +1282,11 @@ export function saveServiceExternalProjectAlias(db: DatabaseLike, input: Service
     `
     UPDATE global_services
     SET external_project_alias = ?, updated_at = ?
-    WHERE provider = ? AND external_project_id = ?
+    WHERE provider = ? AND external_project_id = ?${input.projectId ? ' AND project_id = ?' : ''}
   `
-  ).run(trimText(input.alias), nowIso(), provider, externalProjectId)
+  ).run(trimText(input.alias), nowIso(), provider, externalProjectId, ...(input.projectId ? [input.projectId] : []))
 
-  return listAllProjectServices(db)
+  return input.projectId ? listProjectServices(db, input.projectId) : listAllProjectServices(db)
 }
 
 export function recordServiceMonitorCheck(db: DatabaseLike, input: ServiceMonitorCheckInput): ServiceMonitorCheckRecord {
@@ -1379,7 +1433,8 @@ export function upsertProviderServiceSnapshot(
       service.externalServiceId === (snapshot.externalServiceId ?? '')
   )
 
-  return saveProjectService(db, providerSnapshotToProjectServiceInput(connectionId, snapshot, existing))
+  const connection = getServiceConnectionSecret(db, connectionId)
+  return saveProjectService(db, { ...providerSnapshotToProjectServiceInput(connectionId, snapshot, existing), projectId: connection?.projectId || undefined })
 }
 
 export async function syncServiceConnection(db: DatabaseLike, connectionId: string, fetcher: ServiceProviderFetch = fetch): Promise<ProjectServiceRecord[]> {
@@ -1389,7 +1444,7 @@ export async function syncServiceConnection(db: DatabaseLike, connectionId: stri
     throw new Error('服务连接不存在')
   }
 
-  if (!connection.token) {
+  if (!connection.token && connection.authMethod !== 'oauth') {
     throw new Error('请先配置平台 Token')
   }
 
@@ -1403,7 +1458,7 @@ export async function syncServiceConnection(db: DatabaseLike, connectionId: stri
 
 type VercelServiceContext = {
   service: ProjectServiceRecord
-  connection: ServiceConnectionRecord
+  connection: ServiceConnectionSecret
   projectId: string
 }
 
@@ -1430,7 +1485,7 @@ function getVercelServiceContext(db: DatabaseLike, serviceId: string): VercelSer
 
   const connection = getServiceConnectionSecret(db, service.connectionId)
 
-  if (!connection?.token) {
+  if (!connection?.token && connection?.authMethod !== 'oauth') {
     throw new Error('请先配置 Vercel Token')
   }
 
@@ -1462,7 +1517,7 @@ function getRailwayServiceContext(db: DatabaseLike, serviceId: string): RailwayS
 
   const connection = getServiceConnectionSecret(db, service.connectionId)
 
-  if (!connection?.token) {
+  if (!connection?.token && connection?.authMethod !== 'oauth') {
     throw new Error('请先配置 Railway Token')
   }
 
@@ -1606,6 +1661,160 @@ export async function listServiceDeployments(
   cacheServiceDeployments(db, serviceId, deployments)
 
   return deployments
+}
+
+const operationsInFlight = new WeakMap<DatabaseLike, Map<string, Promise<void>>>()
+const operationsConnectionBackoff = new WeakMap<DatabaseLike, Map<string, number>>()
+
+// Unlike configuration replacement, polling must preserve domain IDs and check history.
+function updateOperationsEnvironments(db: DatabaseLike, service: ProjectServiceRecord, environments: ProviderServiceEnvironmentSnapshot[]): void {
+  const statement = db.prepare(`INSERT INTO global_service_environments
+    (id, service_id, provider, name, external_environment_id, status, deployment_status, latest_deployment_id, latest_deployment_url, latest_commit, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(service_id, name) DO UPDATE SET
+    external_environment_id=excluded.external_environment_id, deployment_status=excluded.deployment_status,
+    latest_deployment_id=excluded.latest_deployment_id, latest_deployment_url=excluded.latest_deployment_url, latest_commit=excluded.latest_commit, updated_at=excluded.updated_at`)
+  for (const environment of environments) {
+    const existing = service.environments.find(value => value.name === environment.name)
+    statement.run(existing?.id || createId('service-env'), service.id, service.provider, environment.name, environment.externalEnvironmentId || '', existing?.status || '', environment.deploymentStatus || '', environment.latestDeploymentId || '', environment.latestDeploymentUrl || '', environment.latestCommit || '', nowIso())
+  }
+  for (const environment of service.environments) if (!environments.some(value => value.name === environment.name)) db.prepare('DELETE FROM global_service_environments WHERE id = ?').run(environment.id)
+  db.prepare('UPDATE global_services SET last_synced_at = ? WHERE id = ?').run(nowIso(), service.id)
+}
+
+function updateOperationsDomains(db: DatabaseLike, service: ProjectServiceRecord, domains: ProviderServiceDomainSnapshot[]): void {
+  const manual = service.domains.filter(domain => domain.kind === 'manual' && !domains.some(item => normalizeDomainValue(item.domain) === domain.domain))
+  const kept = new Set<string>()
+  const statement = db.prepare(`INSERT INTO global_service_domains
+    (id, service_id, environment_id, environment_name, domain, url, kind, enabled, last_status, last_status_code, last_response_ms, last_checked_at, last_error, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+    environment_id=excluded.environment_id, environment_name=excluded.environment_name, domain=excluded.domain,
+    url=excluded.url, kind=excluded.kind, last_status=excluded.last_status, last_status_code=excluded.last_status_code,
+    last_response_ms=excluded.last_response_ms, last_checked_at=excluded.last_checked_at, last_error=excluded.last_error, updated_at=excluded.updated_at`)
+  for (const input of [...domains, ...manual]) {
+    const domain = normalizeDomainValue(input.domain)
+    const name = input.environmentName || ''
+    const existing = service.domains.find(value => value.domain === domain && value.environmentName === name)
+      ?? service.domains.find(value => value.domain === domain && !kept.has(value.id))
+    const id = existing?.id || createId('service-domain')
+    if (kept.has(id)) continue
+    kept.add(id)
+    const url = 'url' in input && typeof input.url === 'string' ? input.url : buildServiceHealthUrl(domain, service.healthPath)
+    const health = existing?.url === url ? existing : undefined
+    statement.run(id, service.id, service.environments.find(environment => environment.name === name)?.id || '', name, domain, url, input.kind || 'custom', existing?.enabled === false || input.enabled === false ? 0 : 1,
+      health?.lastStatus || 'unknown', health?.lastStatusCode || 0, health?.lastResponseMs || 0, health?.lastCheckedAt || '', health?.lastError || '', existing?.createdAt || nowIso(), nowIso())
+  }
+  for (const domain of service.domains) if (!kept.has(domain.id)) db.prepare('DELETE FROM global_service_domains WHERE id = ?').run(domain.id)
+}
+
+function operationsIdentity(db: DatabaseLike, serviceId: string): string {
+  const service = getProjectService(db, serviceId)
+  const connection = service ? getServiceConnectionSecret(db, service.connectionId) : null
+  return JSON.stringify([service?.provider, service?.connectionId, service?.externalProjectId, service?.externalServiceId, connection?.updatedAt])
+}
+
+function readServiceOperations(db: DatabaseLike, serviceId: string): ServiceOperationsState {
+  const row = db.prepare('SELECT state_json FROM project_service_operations WHERE service_id = ?').get(serviceId) as { state_json: string } | undefined
+  if (!row) return emptyServiceOperations()
+  try {
+    const state = JSON.parse(row.state_json) as ServiceOperationsState
+    return state.identity === operationsIdentity(db, serviceId) ? state : emptyServiceOperations()
+  } catch { return emptyServiceOperations() }
+}
+
+export function readProjectOperations(db: DatabaseLike, projectId: string): ProjectOperations {
+  assertProjectExists(db, projectId)
+  const services = listProjectServices(db, projectId)
+  return {
+    projectId, services,
+    deployments: Object.fromEntries(services.map(service => [service.id, listCachedServiceDeployments(db, service.id, { limit: 20 })])),
+    states: Object.fromEntries(services.map(service => [service.id, readServiceOperations(db, service.id)]))
+  }
+}
+
+async function refreshBoundServiceOperations(db: DatabaseLike, service: ProjectServiceRecord, force: boolean, fetcher: ServiceProviderFetch): Promise<void> {
+  let flights = operationsInFlight.get(db)
+  if (!flights) operationsInFlight.set(db, flights = new Map())
+  const pending = flights.get(service.id)
+  if (pending) return pending
+  let backoff = operationsConnectionBackoff.get(db)
+  if (!backoff) operationsConnectionBackoff.set(db, backoff = new Map())
+  const connectionBackoff = backoff
+  const run = async () => {
+    const state = readServiceOperations(db, service.id)
+    const identity = operationsIdentity(db, service.id)
+    state.identity = identity
+    const connectionKey = `${service.connectionId}:${getServiceConnectionSecret(db, service.connectionId)?.updatedAt}`
+    const context = () => service.provider === 'vercel' ? getVercelServiceContext(db, service.id) : getRailwayServiceContext(db, service.id)
+    const current = () => {
+      const value = getProjectService(db, service.id)
+      if (!value || operationsIdentity(db, service.id) !== identity) throw new Error('服务绑定已变更，请重新刷新')
+      return value
+    }
+    const source = async (key: OperationsSource, action: () => Promise<void>) => {
+      const value = state.sources[key]
+      const now = Date.now()
+      const retry = Math.max(Date.parse(value.retryAt) || 0, connectionBackoff.get(connectionKey) || 0)
+      if (retry > now) { value.retryAt = new Date(retry).toISOString(); return }
+      if (!force && value.updatedAt && now - Date.parse(value.updatedAt) < operationsRefreshMs) return
+      try {
+        current()
+        await action()
+        value.updatedAt = nowIso(); value.error = ''; value.retryAt = ''
+      } catch (error) {
+        const failure = error as Error & { status?: number; retryAfterMs?: number }
+        value.error = failure instanceof Error ? failure.message : String(error)
+        const limited = failure.status === 429 || /rate.limit|too many|429/i.test(value.error)
+        const seconds = value.error.match(/(?:retry|again|wait).*?(\d+)\s*(?:seconds?|s\b)/i)?.[1]
+        const retryMs = limited ? failure.retryAfterMs || (seconds ? Number(seconds) * 1000 : operationsRefreshMs) : /401|403|unauthoriz|forbidden|token|授权|权限/i.test(value.error) ? 5 * operationsRefreshMs : operationsRefreshMs
+        value.retryAt = new Date(Date.now() + Math.max(1000, retryMs)).toISOString()
+        if (limited) connectionBackoff.set(connectionKey, Date.parse(value.retryAt))
+      }
+    }
+    let refreshedEnvironments: ProviderServiceEnvironmentSnapshot[] | undefined
+    await source('environments', async () => {
+      const { connection, projectId } = context()
+      refreshedEnvironments = service.provider === 'vercel'
+        ? await readVercelServiceEnvironments(connection, projectId, fetcher)
+        : await readRailwayServiceEnvironments(connection, projectId, service.externalServiceId, fetcher)
+      const existing = current()
+      updateOperationsEnvironments(db, existing, refreshedEnvironments)
+    })
+    await source('deployments', async () => {
+      const { connection, projectId } = context()
+      const environments = current().environments
+      const deployments = service.provider === 'vercel' ? await listVercelDeployments(connection, projectId, { limit: 20 }, fetcher)
+        : (await Promise.all((environments.length ? environments : [{ externalEnvironmentId: '', name: '' }]).map(environment => listRailwayDeployments(connection, projectId, service.externalServiceId, environment.externalEnvironmentId, { limit: 20 }, fetcher, environment.name)))).flat()
+      current()
+      cacheServiceDeployments(db, service.id, deployments)
+    })
+    await source('production', async () => {
+      const { connection, projectId } = context()
+      const production = service.provider === 'vercel' ? await readVercelProductionDeployment(connection, projectId, fetcher) : null
+      current()
+      state.production = production
+    })
+    await source('domains', async () => {
+      const { connection, projectId } = context()
+      const domains = service.provider === 'vercel'
+        ? await readVercelServiceDomains(connection, projectId, fetcher)
+        : await listRailwayServiceDomains(connection, projectId, service.externalServiceId, refreshedEnvironments ?? current().environments, fetcher)
+      const existing = current()
+      updateOperationsDomains(db, existing, domains)
+    })
+    if (getProjectService(db, service.id) && operationsIdentity(db, service.id) === identity) db.prepare('INSERT INTO project_service_operations(service_id, state_json) VALUES (?, ?) ON CONFLICT(service_id) DO UPDATE SET state_json = excluded.state_json').run(service.id, JSON.stringify(state))
+  }
+  const promise = run().finally(() => flights!.delete(service.id))
+  flights.set(service.id, promise)
+  return promise
+}
+
+export async function refreshProjectOperations(db: DatabaseLike, input: { projectId: string; force?: boolean }, fetcher: ServiceProviderFetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) })): Promise<ProjectOperations> {
+  assertProjectExists(db, input.projectId)
+  const services = listProjectServices(db, input.projectId).filter(service => service.enabled)
+  for (let index = 0; index < services.length; index += 3) {
+    await Promise.all(services.slice(index, index + 3).map(service => refreshBoundServiceOperations(db, service, Boolean(input.force), fetcher)))
+  }
+  return readProjectOperations(db, input.projectId)
 }
 
 export async function runServiceDeploymentAction(
@@ -1800,7 +2009,7 @@ export async function listServiceEnvironmentLogs(
   if (service.provider === 'railway') {
     const connection = getServiceConnectionSecret(db, service.connectionId)
 
-    if (!connection?.token) {
+    if (!connection?.token && connection?.authMethod !== 'oauth') {
       throw new Error('请先配置 Railway Token')
     }
 
@@ -1813,7 +2022,7 @@ export async function listServiceEnvironmentLogs(
 
   const connection = getServiceConnectionSecret(db, service.connectionId)
 
-  if (!connection?.token) {
+  if (!connection?.token && connection?.authMethod !== 'oauth') {
     throw new Error('请先配置 Vercel Token')
   }
 
@@ -1824,7 +2033,8 @@ export async function listServiceRuntimeLogs(
   db: DatabaseLike,
   serviceId: string,
   environmentName: string,
-  fetcher: ServiceProviderFetch = fetch
+  fetcher: ServiceProviderFetch = fetch,
+  deploymentId?: string
 ): Promise<ServiceEnvironmentLogRecord[]> {
   const service = getProjectService(db, serviceId)
 
@@ -1833,28 +2043,36 @@ export async function listServiceRuntimeLogs(
   }
 
   const environment = service.environments.find((item) => item.name === environmentName)
+  if (deploymentId) {
+    const production = readServiceOperations(db, serviceId).production
+    const allowed = production?.id === deploymentId && environmentName === 'production'
+      || environment?.latestDeploymentId === deploymentId
+      || listCachedServiceDeployments(db, serviceId, { target: environmentName, limit: 100 }).some(deployment => deployment.id === deploymentId)
+    if (!allowed) throw new Error('部署不属于当前服务与环境')
+  }
+  const selectedDeploymentId = deploymentId || environment?.latestDeploymentId
 
   if (service.provider === 'railway') {
-    if (!environment?.externalEnvironmentId) {
+    if (!selectedDeploymentId) {
       return []
     }
 
     const connection = getServiceConnectionSecret(db, service.connectionId)
 
-    if (!connection?.token) {
+    if (!connection?.token && connection?.authMethod !== 'oauth') {
       throw new Error('请先配置 Railway Token')
     }
 
-    return readRailwayEnvironmentLogs(connection, environment.externalEnvironmentId, fetcher)
+    return readRailwayRuntimeLogs(connection, selectedDeploymentId, fetcher)
   }
 
   const { connection, projectId } = getVercelServiceContext(db, serviceId)
 
-  if (!environment?.latestDeploymentId) {
+  if (!selectedDeploymentId) {
     return []
   }
 
-  return readVercelRuntimeLogs(connection, projectId, environment.latestDeploymentId, fetcher)
+  return readVercelRuntimeLogs(connection, projectId, selectedDeploymentId, fetcher)
 }
 
 export async function checkServiceDomain(

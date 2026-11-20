@@ -2,6 +2,7 @@ export type ProjectStatus = 'ready' | 'needs-setup' | 'warning'
 
 export type Project = {
   id: string
+  archivedAt?: string | null
   name: string
   description: string
   status: ProjectStatus
@@ -53,7 +54,7 @@ export type AiProjectResourceLinkInput = {
   projectId: string
 }
 
-export type RsaPrivateKeySize = 2048 | 4096
+export type RsaPrivateKeySize = 2048 | 3072 | 4096
 
 export type RsaPrivateKeyRecord = {
   id: string
@@ -63,6 +64,7 @@ export type RsaPrivateKeyRecord = {
   privateKeyPem: string
   publicKeyPem: string
   fingerprint: string
+  fingerprintHex: string
   createdAt: string
   updatedAt: string
 }
@@ -778,10 +780,12 @@ export type QuickBuildTaskStatus = 'running' | 'succeeded' | 'failed' | 'cancell
 
 export type QuickBuildStartInput = {
   cwd?: string
+  force?: boolean
 }
 
 export type QuickBuildRestartInput = {
   cwd?: string
+  taskId?: string
 }
 
 export type QuickBuildRestartResult = {
@@ -789,25 +793,7 @@ export type QuickBuildRestartResult = {
   restarted: boolean
 }
 
-export type QuickBuildTask = {
-  id: string
-  command: string
-  cwd: string
-  status: QuickBuildTaskStatus
-  phase: string
-  hint: string
-  lastOutputAt: string
-  processPid?: number
-  startedAt: string
-  updatedAt: string
-  finishedAt?: string
-  log: string
-  stdout: string
-  stderr: string
-  exitCode: number | null
-  signal?: string
-  error?: string
-}
+export type QuickBuildTask = import('../../shared/quick-build').QuickBuildTask
 
 export type ProjectTerminalCommandRecord = {
   id: string
@@ -837,12 +823,19 @@ export type GitCommitInput = {
   tagName?: string
 }
 
-export type GitPushInput = {
+type GitPushRemoteInput = {
   remote?: string
   remotes?: string[]
-  branch: string
-  tagNames?: string[]
 }
+
+export type GitPushInput = GitPushRemoteInput & ({
+  mode?: 'branch'
+  branch: string
+  targetBranch?: string
+  tagNames?: string[]
+} | {
+  mode: 'all-local-refs'
+})
 
 export type GitMergeInput = {
   source: string
@@ -917,6 +910,7 @@ export type RepositoryReleaseTagRecommendation = {
   suggestedVersion: string
   suggestedTagName: string
   historicalTags: ReleaseTagHistoryEntry[]
+  localTagCount: number
 }
 
 export type RepositoryReleaseSuggestion = {
@@ -1049,6 +1043,7 @@ export type GitConflictFile = {
 export type GitWorkspaceStatus = {
   repositoryId: string
   branch: string
+  headHash?: string
   files: GitStatusFile[]
   conflicts: GitConflictFile[]
   pushTargets: GitPushTarget[]
@@ -1058,6 +1053,18 @@ export type GitOperationResult = {
   ok: boolean
   repository: Repository
   status: GitWorkspaceStatus
+  stdout: string
+  stderr: string
+}
+
+export type GitBranchPruneResult = {
+  ok: boolean
+  repository: Repository
+  status: GitWorkspaceStatus
+  mainBranch: string
+  deletedLocalBranches: string[]
+  deletedRemoteBranches: Array<{ remote: string; branch: string }>
+  pushedBranches: Array<{ remote: string; branch: string }>
   stdout: string
   stderr: string
 }
@@ -1146,11 +1153,13 @@ export type ManualCommitTestStatus = 'passed' | 'failed'
 
 export type CommitLifecycleStatus = 'pending-test' | 'testing' | 'test-passed' | 'test-failed' | 'online'
 
-export type CommitLifecycleSource = 'pending-test' | 'testing-branch' | 'manual-test-result' | 'main'
+export type CommitLifecycleSource = 'pending-test' | 'testing-remote-branch' | 'manual-test-result' | 'production-remote'
 
 export type ProjectCommitStatusConfig = {
   projectId: string
   testBranchName: string
+  testRemoteName: string
+  productionRemoteName: string
 }
 
 export type RepositoryCommitTestStatus = {
@@ -1446,6 +1455,8 @@ export type ServiceConnection = {
   name: string
   token: string
   tokenConfigured: boolean
+  authMethod?: 'token' | 'oauth'
+  oauth?: import('../../shared/railway-oauth').RailwayOAuthSummary
   teamId: string
   workspaceId: string
   railwayTokenType: RailwayTokenType
@@ -1462,6 +1473,7 @@ export type ServiceConnectionInput = {
   teamId?: string
   workspaceId?: string
   railwayTokenType?: RailwayTokenType
+  authMethod?: 'token' | 'oauth'
 }
 
 export type ProjectServiceEnvironment = {
@@ -1538,6 +1550,7 @@ export type ProjectServiceInput = {
 }
 
 export type ServiceExternalProjectAliasInput = {
+  projectId?: string
   provider: ServiceProviderType
   externalProjectId: string
   alias?: string
@@ -1906,6 +1919,7 @@ export type CodexManagedAccount = CodexAccountInfo & {
   createdAt: string
   lastUsedAt: string
   subscriptionRenewsAt: string
+  cockpit?: import('../../shared/cockpit-import').CockpitAccountMetadata
 }
 
 export type CodexAccountRegistryView = {
@@ -2180,6 +2194,24 @@ export type CodexSessionDetail = CodexSessionSummary & {
   items: CodexConversationItem[]
 }
 
+export type CodexSessionBatchAction = 'archive' | 'unarchive' | 'delete'
+
+export type CodexSessionBatchActionInput = {
+  sessionIds: string[]
+}
+
+export type CodexSessionBatchActionFailure = {
+  sessionId: string
+  error: string
+}
+
+export type CodexSessionBatchActionResult = {
+  action: CodexSessionBatchAction
+  succeededIds: string[]
+  failures: CodexSessionBatchActionFailure[]
+  snapshot: CodexSessionsSnapshot
+}
+
 export type CodexProjectRecord = {
   key: string
   name: string
@@ -2242,7 +2274,8 @@ export type CodexTaskMonitorSummary = {
 
 export type CodexUncommittedAlert = {
   id: string
-  sourceType: 'session' | 'task'
+  providerId?: 'codex' | 'cursor'
+  sourceType: 'session' | 'task' | 'cursor-agent'
   sourceId: string
   completionMarker: string
   codexKey: string
@@ -2263,6 +2296,7 @@ export type CodexUncommittedAlert = {
 export type CodexProjectMonitorStatus = 'running' | 'attention' | 'completed' | 'clean' | 'unknown'
 
 export type CodexProjectMonitorItem = {
+  providerId?: 'codex' | 'cursor'
   key: string
   cwd: string
   forgeProjectId: string | null
@@ -2298,6 +2332,19 @@ export type CodexProjectMonitorSnapshot = {
   completed: number
   failed: number
   sessions: CodexSessionSummary[]
+  cursor?: {
+    available: boolean
+    checkedAt: string
+    error: string
+    source: string
+    projects: CodexProjectMonitorItem[]
+    alerts: CodexUncommittedAlert[]
+    running: number
+    uncommitted: number
+    unlinked: number
+    completed: number
+    failed: number
+  }
 }
 
 export type CodexSessionEventType = 'item' | 'running' | 'updated' | 'completed' | 'failed' | 'cancelled'

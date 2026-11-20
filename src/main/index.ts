@@ -1,4 +1,8 @@
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Notification, powerMonitor, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { readProjectDirectorySummaries } from './project-directory-summaries'
+import { migrateProjectServiceOwnership } from './project-service-ownership.js'
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Notification, powerMonitor, safeStorage, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { RailwayOAuthManager, getRailwayOAuthManager } from './railway-oauth'
+import type { RailwayOAuthLoginInput } from '../shared/railway-oauth'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -7,6 +11,13 @@ import { homedir, tmpdir } from 'node:os'
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import Database from 'better-sqlite3'
 import simpleGit from 'simple-git'
+import { QuickBuildOutputReader, validateQuickBuildArtifact } from './quick-build'
+import type { QuickBuildStartInput, QuickBuildRestartInput, QuickBuildTask as QuickBuildTaskSnapshot } from '../shared/quick-build'
+import { setProjectArchived } from './project-archive'
+import { removeUnavailableRepositoryRecord } from './repository-records'
+import { ProjectRuntimeService } from './project-runtime'
+import { AsyncReadCache } from './async-read-cache'
+import { getRepositoryIndexLockIssue } from './git-index-lock'
 import { requestCommitMessageSuggestion, type CommitMessageSuggestion } from './ai-commit-message-assistant'
 import { requestConflictResolutionSuggestion, type ConflictResolutionSuggestion } from './ai-conflict-assistant'
 import { requestReleaseSuggestion, type ReleaseSuggestion } from './ai-release-assistant'
@@ -41,6 +52,7 @@ import {
 } from './codex-accounts'
 import {
   getCodexApiService,
+  saveCodexApiServiceSettings,
   rotateCodexApiKey,
   startCodexApiService,
   stopCodexApiService,
@@ -48,6 +60,10 @@ import {
   type CodexApiServiceSettings,
   type CodexApiServiceView
 } from './codex-api-service'
+import { previewCockpitImport, importCockpitData } from './cockpit-import'
+import { ServiceHealthChecker } from './service-health-checks'
+import { serviceHealthIntervalMs, serviceHealthStartupDelayMs, type ServiceHealthCheckScope } from '../shared/service-health'
+import type { CockpitImportInput } from '../shared/cockpit-import'
 import {
   getProjectAiBinding,
   migrateProjectAiBindingTable,
@@ -65,20 +81,12 @@ import {
   type AiProjectResourceLinkInput
 } from './ai-project-resource-links'
 import { CodexActivityService, type CodexActivitySnapshot } from './codex-activity'
-import { CodexAppServerThreadService, type CodexAppServerNotification } from './codex-app-server'
-import {
-  ManagedTaskService,
-  migrateManagedTaskTables,
-  managedTaskStageLabels,
-  type ManagedTask,
-  type ManagedTaskCreateInput,
-  type ManagedTaskImportedThread,
-  type ManagedTaskLegacyImport,
-  type ManagedTaskPlanItem
-} from './managed-tasks'
+import { readCodexAppServerModels } from './codex-app-server'
 import {
   CodexSessionService,
   type CodexSessionEvent,
+  type CodexSessionBatchActionInput,
+  type CodexSessionBatchActionResult,
   type CodexSessionMessageInput,
   type CodexSessionDetail,
   type CodexSessionSummary,
@@ -105,6 +113,7 @@ import {
   CodexProjectMonitorService,
   codexProjectKey,
   findAutomaticCodexProjectId,
+  inspectCodexGitWorkspace,
   migrateCodexProjectMonitorTables,
   listCodexProjectLinks,
   type CodexProjectLink,
@@ -113,6 +122,8 @@ import {
   type MonitorProjectRecord,
   type CodexUncommittedAlert
 } from './codex-project-monitor'
+import { CursorMonitorService } from './cursor-monitor'
+import { registerTaskWorkspace } from './task-workspace-ipc'
 import {
   deleteProjectGroup,
   listProjectGroups,
@@ -154,7 +165,6 @@ import {
   migrateResourceGovernanceTables,
   pauseStorageScan,
   previewCleanup,
-  runResourceRetention,
   saveStorageRoot,
   setCleanupCategoryAuthorization,
   signalResourceProcess,
@@ -301,6 +311,7 @@ import {
   buildGitMergeBaseArgs,
   buildGitMergeTreeArgs,
   buildGitPushOperationArgs,
+  buildGitPullArgs,
   buildGitPushTagArgs,
   buildGitPushTagsArgs,
   buildGitPushTargetCommitCountArgs,
@@ -310,6 +321,7 @@ import {
   buildGitSwitchBranchArgs,
   buildGitTagArgs,
   buildGitVerifyRefArgs,
+  describeGitPushOperation,
   isEmptyRepositoryHeadError,
   parsePorcelainStatus,
   type GitAddInput,
@@ -318,6 +330,7 @@ import {
   type GitMergeAnalysisInput,
   type GitMergeInput,
   type GitPushInput,
+  type GitPushOperationKind,
   type GitTagPushInput,
   type GitPushTarget,
   type GitStatusFile
@@ -337,7 +350,7 @@ import {
   assertCommitLifecycleEditable,
   getProjectCommitStatusConfig,
   listRepositoryCommitTestStatuses,
-  matchesLifecycleBranchRef,
+  matchesLifecycleRemoteBranchRef,
   migrateProjectCommitStatusTables,
   resolveCommitLifecycle,
   saveProjectCommitStatusConfig,
@@ -474,13 +487,11 @@ import {
 import {
   bindProjectService as bindProjectServiceRecord,
   addServiceDomain as addServiceDomainRecord,
-  checkServiceDomain,
   deployVercelStaticProjectForService,
   deleteServiceEnvVar as deleteServiceEnvVarRecord,
   deleteOldServiceMonitorHistory,
   deleteServiceConnection as deleteServiceConnectionRecord,
   inspectServiceDomainConfig as inspectServiceDomainConfigRecord,
-  isMonitorableServiceDomain,
   listAllProjectServices as listAllProjectServiceRecords,
   listAllServiceMonitorHistory as listAllServiceMonitorHistoryRecords,
   listCachedServiceDeployments as listCachedServiceDeploymentRecords,
@@ -493,7 +504,8 @@ import {
   listServiceMonitorHistory as listServiceMonitorHistoryRecords,
   listServiceRuntimeLogs as listServiceRuntimeLogRecords,
   migrateServiceMonitoringTables,
-  recordServiceMonitorCheck,
+  readProjectOperations,
+  refreshProjectOperations,
   removeServiceDomain as removeServiceDomainRecord,
   revealServiceEnvVar as revealServiceEnvVarRecord,
   runServiceDeploymentAction as runServiceDeploymentActionRecord,
@@ -567,9 +579,10 @@ const hasElectronInstanceLock = app.requestSingleInstanceLock()
 const hasSingleInstanceLock = Boolean(releaseSingleProcessFileLock && hasElectronInstanceLock)
 
 if (!hasSingleInstanceLock) {
+  console.error('ForgeDesk failed to acquire the instance lock and will exit. Another ForgeDesk process may already be running.')
   releaseSingleProcessFileLock?.()
   if (hasElectronInstanceLock) app.releaseSingleInstanceLock()
-  app.quit()
+  app.exit(0)
 } else {
   process.once('exit', () => releaseSingleProcessFileLock?.())
 }
@@ -653,6 +666,7 @@ type GitConflictFile = {
 type GitWorkspaceStatus = {
   repositoryId: string
   branch: string
+  headHash?: string
   files: GitStatusFile[]
   conflicts: GitConflictFile[]
   pushTargets: GitPushTarget[]
@@ -666,10 +680,29 @@ type GitOperationResult = {
   stderr: string
 }
 
+type GitBranchPruneResult = {
+  ok: boolean
+  repository: RepositoryRecord
+  status: GitWorkspaceStatus
+  mainBranch: string
+  deletedLocalBranches: string[]
+  deletedRemoteBranches: Array<{ remote: string; branch: string }>
+  pushedBranches: Array<{ remote: string; branch: string }>
+  stdout: string
+  stderr: string
+}
+
 type GitPushTaskResult = {
   ok: boolean
   branch: string
   pushTargets: GitPushTarget[]
+  operationResults: Array<{
+    remote: string
+    kind: GitPushOperationKind
+    ok: boolean
+    stdout: string
+    stderr: string
+  }>
   stdout: string
   stderr: string
 }
@@ -775,6 +808,7 @@ type GitMergeAnalysis = {
 
 type ProjectRecord = {
   id: string
+  archivedAt?: string | null
   name: string
   description: string
   status: 'ready' | 'needs-setup' | 'warning'
@@ -935,37 +969,9 @@ type AppRuntimeInfo = {
 
 type QuickBuildTaskStatus = 'running' | 'succeeded' | 'failed' | 'cancelled'
 
-type QuickBuildStartInput = {
-  cwd?: string
-}
-
-type QuickBuildRestartInput = {
-  cwd?: string
-}
-
 type QuickBuildRestartResult = {
   appPath: string
   restarted: boolean
-}
-
-type QuickBuildTaskSnapshot = {
-  id: string
-  command: string
-  cwd: string
-  status: QuickBuildTaskStatus
-  phase: string
-  hint: string
-  lastOutputAt: string
-  processPid?: number
-  startedAt: string
-  updatedAt: string
-  finishedAt?: string
-  log: string
-  stdout: string
-  stderr: string
-  exitCode: number | null
-  signal?: string
-  error?: string
 }
 
 type GitExecutionOptions = {
@@ -998,8 +1004,6 @@ const codexTaskService = new CodexTaskService({
   },
   resolveCodexHome: (accountId) => resolveCodexHome(app.getPath('userData'), accountId)
 })
-const managedTaskService = new ManagedTaskService(() => getDatabase())
-let managedCodexThreadService: CodexAppServerThreadService | null = null
 const codexActivityService = new CodexActivityService()
 const codexSiteService = new CodexSiteService({ db: () => getDatabase() })
 const codexSessionService = new CodexSessionService({
@@ -1014,19 +1018,34 @@ const codexProjectMonitorService = new CodexProjectMonitorService({
   listTasks: () => codexTaskService.list(),
   onAlert: (alert) => sendCodexMonitorAlert(alert)
 })
+const cursorMonitorService = new CursorMonitorService({
+  db: () => getDatabase(),
+  listGroups: () => listProjectGroups(getDatabase()),
+  listProjects: () => listCodexMonitorProjects(),
+  inspectGit: inspectCodexGitWorkspace,
+  onAlert: (alert) => sendCodexMonitorAlert(alert)
+})
 let codexMonitorRefreshPromise: Promise<CodexProjectMonitorSnapshot> | null = null
+let aiMonitorTimer: NodeJS.Timeout | null = null
 
 async function refreshCodexProjectMonitor(emit = true): Promise<CodexProjectMonitorSnapshot> {
   if (codexMonitorRefreshPromise) return codexMonitorRefreshPromise
-  codexMonitorRefreshPromise = codexProjectMonitorService.snapshot()
-    .then((snapshot) => {
-      if (emit) sendCodexProjectMonitorEvent(snapshot)
-      return snapshot
+  codexMonitorRefreshPromise = Promise.all([codexProjectMonitorService.snapshot(), cursorMonitorService.snapshot()])
+    .then(([snapshot, cursor]) => {
+      const merged = { ...snapshot, cursor, alerts: [...snapshot.alerts, ...cursor.alerts], uncommitted: snapshot.uncommitted + cursor.uncommitted, running: snapshot.running + cursor.running, unlinked: snapshot.unlinked + cursor.unlinked }
+      if (emit) sendCodexProjectMonitorEvent(merged)
+      return merged
     })
     .finally(() => {
       codexMonitorRefreshPromise = null
     })
   return codexMonitorRefreshPromise
+}
+
+function startAiMonitorScheduler(): void {
+  if (aiMonitorTimer) return
+  aiMonitorTimer = setInterval(() => void refreshCodexProjectMonitor().catch((error) => console.warn('Scheduled AI monitor check skipped', error)), 30_000)
+  aiMonitorTimer.unref?.()
 }
 const releasePublishTasks = new Map<string, RepositoryReleasePublishTaskSnapshot>()
 const releasePublishTaskProcesses = new Map<string, ChildProcessWithoutNullStreams>()
@@ -1036,15 +1055,17 @@ const projectDeploymentTaskProcesses = new Map<string, ChildProcessWithoutNullSt
 const releaseTaskMaxLogLength = 1024 * 1024
 const releaseTaskHistoryLimit = 20
 const releasePublishPhaseTotal = 9
-const quickBuildCommand = 'pnpm package:mac:legacy'
+const quickBuildCommand = 'pnpm build:quick'
+let quickBuildUpdateTimer: ReturnType<typeof setTimeout> | undefined
 const quickBuildMaxLogLength = 1024 * 1024
 let quickBuildTask: QuickBuildTaskSnapshot | null = null
 let quickBuildProcess: ChildProcessWithoutNullStreams | null = null
 let closeGuardPrompt: Promise<boolean> | null = null
 let forceQuitRequested = false
+let appQuitCleanupInProgress = false
 const confirmedWindowCloseIds = new Set<number>()
 let menuBarManagerService: MenuBarManagerService | null = null
-const resourceMonitorService = new ResourceMonitorService(() => getDatabase(), collectLightweightResourceSnapshot)
+const resourceMonitorService = new ResourceMonitorService(() => getDatabase(), () => collectLightweightResourceSnapshot())
 let storageGovernanceTimer: NodeJS.Timeout | null = null
 
 function getPrimaryWindow(): BrowserWindow | null {
@@ -1096,8 +1117,37 @@ async function confirmCloseGuardAction(action: CloseGuardAction, ownerWindow: Br
   }
 }
 
-function stopRunningCloseGuardActivities(): void {
-  void menuBarManagerService?.shutdown().catch((error) => console.warn('Failed to stop menu bar helper while quitting', error))
+function withShutdownTimeout<T>(promise: Promise<T>, label: string, timeoutMs = 5000): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (value: T | undefined): void => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+
+    const timer = setTimeout(() => {
+      console.warn(`${label} timed out after ${timeoutMs}ms`)
+      finish(undefined)
+    }, timeoutMs)
+
+    void promise.then((value) => {
+      clearTimeout(timer)
+      finish(value)
+    }, (error) => {
+      clearTimeout(timer)
+      console.warn(label, error)
+      finish(undefined)
+    })
+  })
+}
+
+async function stopRunningCloseGuardActivities(): Promise<void> {
+  const cleanupTasks: Array<Promise<unknown>> = []
+
+  if (menuBarManagerService) {
+    cleanupTasks.push(withShutdownTimeout(menuBarManagerService.shutdown(), 'Failed to stop menu bar helper while quitting'))
+  }
 
   if (quickBuildTask?.status === 'running') {
     try {
@@ -1113,7 +1163,7 @@ function stopRunningCloseGuardActivities(): void {
     }
 
     try {
-      void cancelRepositoryReleasePublishTask(task.id).catch((error) => console.warn('Failed to cancel release task while quitting', error))
+      cleanupTasks.push(withShutdownTimeout(cancelRepositoryReleasePublishTask(task.id), `Failed to cancel release task ${task.id} while quitting`))
     } catch (error) {
       console.warn('Failed to cancel release task while quitting', error)
     }
@@ -1130,21 +1180,30 @@ function stopRunningCloseGuardActivities(): void {
       console.warn('Failed to close terminal session while quitting', error)
     }
   }
+
+  await Promise.all(cleanupTasks)
 }
 
 async function requestAppQuit(ownerWindow: BrowserWindow | null = getPrimaryWindow()): Promise<void> {
-  if (forceQuitRequested) {
+  if (forceQuitRequested || appQuitCleanupInProgress) {
     return
   }
+
+  appQuitCleanupInProgress = true
 
   const confirmed = await confirmCloseGuardAction('quit-app', ownerWindow)
 
   if (!confirmed) {
+    appQuitCleanupInProgress = false
     return
   }
 
   forceQuitRequested = true
-  stopRunningCloseGuardActivities()
+  await stopRunningCloseGuardActivities()
+  await withShutdownTimeout(
+    stopCodexApiService(app.getPath('userData'), false),
+    'Failed to stop Codex API service while quitting'
+  )
   app.quit()
 }
 
@@ -1299,7 +1358,7 @@ function installApplicationMenu(): void {
 }
 
 function hasForgeDeskPackage(candidatePath: string): boolean {
-  if (resolve(candidatePath).split(/[\\/]/).some((part) => part.endsWith('.asar'))) {
+  if (resolve(candidatePath).split(/[\\/]/).some((part) => part.endsWith('.asar') || part.endsWith('.app'))) {
     return false
   }
 
@@ -1340,6 +1399,10 @@ function findForgeDeskProjectRoot(startPath: string): string | null {
 }
 
 function resolveForgeDeskProjectRoot(): string {
+  try {
+    const manifest = JSON.parse(readFileSync(join(process.resourcesPath, 'quick-build.json'), 'utf8'))
+    if (manifest.formatVersion === 1 && typeof manifest.sourceRoot === 'string' && hasForgeDeskPackage(manifest.sourceRoot)) return resolve(manifest.sourceRoot)
+  } catch { /* A release or development build has no quick-build manifest. */ }
   const candidates = [
     process.env.FORGEDESK_PROJECT_ROOT,
     process.env.INIT_CWD,
@@ -1511,12 +1574,13 @@ function getQuickBuildTaskSnapshot(task = quickBuildTask): QuickBuildTaskSnapsho
   return task ? { ...task } : null
 }
 
-function sendQuickBuildTaskUpdate(task: QuickBuildTaskSnapshot): void {
-  const snapshot = getQuickBuildTaskSnapshot(task)
-
-  for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send('quick-build:task-updated', snapshot)
+function sendQuickBuildTaskUpdate(task: QuickBuildTaskSnapshot, immediate = false): void {
+  const send = () => {
+    quickBuildUpdateTimer = undefined
+    for (const window of BrowserWindow.getAllWindows()) window.webContents.send('quick-build:task-updated', getQuickBuildTaskSnapshot(task))
   }
+  if (immediate || task.status !== 'running') { clearTimeout(quickBuildUpdateTimer); send() }
+  else if (!quickBuildUpdateTimer) quickBuildUpdateTimer = setTimeout(send, 200)
 }
 
 function updateQuickBuildTask(task: QuickBuildTaskSnapshot, patch: Partial<QuickBuildTaskSnapshot>): void {
@@ -1542,16 +1606,20 @@ function appendQuickBuildOutput(task: QuickBuildTaskSnapshot, stream: 'stdout' |
 
   updateQuickBuildTask(task, stream === 'stdout' ? { stdout: nextOutput, lastOutputAt: new Date().toISOString() } : { stderr: nextOutput, lastOutputAt: new Date().toISOString() })
 
-  for (const line of lines) {
-    appendQuickBuildLog(task, `${stream}: ${line}`)
-  }
+  if (lines.length) appendQuickBuildLog(task, lines.map(line => `${stream}: ${line}`).join('\n'))
 }
 
 function resolveQuickBuildCwd(input: QuickBuildStartInput = {}): string {
   const requestedCwd = input.cwd?.trim()
 
-  if (requestedCwd && hasForgeDeskPackage(requestedCwd)) {
-    return resolve(requestedCwd)
+  if (requestedCwd) {
+    const requestedProjectRoot = findForgeDeskProjectRoot(requestedCwd)
+
+    if (requestedProjectRoot) {
+      return requestedProjectRoot
+    }
+
+    throw new Error('所选目录不是 ForgeDesk 源码目录，请重新选择包含 package.json 的 ForgeDesk 项目目录')
   }
 
   const projectRoot = resolveForgeDeskProjectRoot()
@@ -1566,11 +1634,22 @@ function resolveQuickBuildCwd(input: QuickBuildStartInput = {}): string {
 async function runQuickBuildTask(task: QuickBuildTaskSnapshot): Promise<void> {
   try {
     const scriptEnv = await createScriptExecutionEnv(process.env)
+    if (getQuickBuildTaskSnapshot(task)?.status !== 'running') {
+      updateQuickBuildTask(task, { finishedAt: new Date().toISOString(), elapsedMs: Date.now() - Date.parse(task.startedAt) })
+      return
+    }
+    scriptEnv.FORGEDESK_QUICK_ARCH = process.arch
+    scriptEnv.pnpm_config_verify_deps_before_run = 'false'
+    scriptEnv.npm_config_verify_deps_before_run = 'false'
+    scriptEnv.pnpm_config_pm_on_fail = 'error'
+    scriptEnv.npm_config_manage_package_manager_versions = 'false'
 
     appendQuickBuildLog(task, `[ForgeDesk] 当前目录：${task.cwd}`)
     appendQuickBuildLog(task, `[ForgeDesk] 快速构建开始：${new Date(task.startedAt).toLocaleString('zh-CN', { hour12: false })}`)
 
-    const child = spawn('/bin/zsh', ['-lc', task.command], {
+    // createScriptExecutionEnv already loads the login-shell PATH. Running a
+    // second login shell repeats startup scripts and can invoke shell aliases.
+    const child = spawn('pnpm', ['build:quick', ...(task.command === `${quickBuildCommand} --force` ? ['--force'] : [])], {
       cwd: task.cwd,
       detached: true,
       env: scriptEnv
@@ -1583,8 +1662,19 @@ async function runQuickBuildTask(task: QuickBuildTaskSnapshot): Promise<void> {
       processPid: child.pid
     })
 
-    child.stdout.on('data', (chunk: Buffer) => appendQuickBuildOutput(task, 'stdout', chunk.toString()))
-    child.stderr.on('data', (chunk: Buffer) => appendQuickBuildOutput(task, 'stderr', chunk.toString()))
+    const reader = new QuickBuildOutputReader()
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      if (task.status !== 'running') return
+      for (const event of reader.push(chunk)) {
+        if (event.stage) {
+          const stage = event.stage
+          updateQuickBuildTask(task, { phase: stage.title, stages: [...(task.stages ?? []).filter(current => current.id !== stage.id), stage] })
+        } else updateQuickBuildTask(task, event)
+      }
+      appendQuickBuildOutput(task, 'stdout', chunk)
+    })
+    child.stderr.on('data', (chunk: string) => { if(task.status === 'running')appendQuickBuildOutput(task, 'stderr', chunk) })
 
     const result = await new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; error?: string }>((resolveResult) => {
       let settled = false
@@ -1601,7 +1691,7 @@ async function runQuickBuildTask(task: QuickBuildTaskSnapshot): Promise<void> {
         appendQuickBuildOutput(task, 'stderr', error.message)
         finish({ exitCode: null, signal: null, error: error.message })
       })
-      child.on('exit', (exitCode, signal) => finish({ exitCode, signal }))
+      child.on('close', (exitCode, signal) => finish({ exitCode, signal }))
     })
 
     const finishedAt = new Date().toISOString()
@@ -1622,10 +1712,12 @@ async function runQuickBuildTask(task: QuickBuildTaskSnapshot): Promise<void> {
     }
 
     const succeeded = result.exitCode === 0
+    if (succeeded) validateQuickBuildArtifact(task)
 
     appendQuickBuildLog(task, succeeded ? '[ForgeDesk] 快速构建完成' : `[ForgeDesk] 快速构建失败：退出码 ${result.exitCode ?? '-'}`)
     updateQuickBuildTask(task, {
       exitCode: result.exitCode,
+      elapsedMs: Date.now() - Date.parse(task.startedAt),
       finishedAt,
       hint: succeeded ? '快速构建已完成。' : '快速构建未成功完成，请查看构建日志。',
       phase: succeeded ? '构建完成' : '构建失败',
@@ -1668,10 +1760,12 @@ function startQuickBuildTask(input: QuickBuildStartInput = {}): QuickBuildTaskSn
   }
 
   const cwd = resolveQuickBuildCwd(input)
+  const sourcePackage = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+  if (typeof sourcePackage.scripts?.['build:quick'] !== 'string') throw new Error('此源码版本尚不支持增量快速构建，请选择新版源码或使用完整打包命令')
   const now = new Date().toISOString()
   const task: QuickBuildTaskSnapshot = {
     id: randomUUID(),
-    command: quickBuildCommand,
+    command: quickBuildCommand + (input.force ? ' --force' : ''),
     cwd,
     status: 'running',
     phase: '等待后台任务启动',
@@ -1686,7 +1780,7 @@ function startQuickBuildTask(input: QuickBuildStartInput = {}): QuickBuildTaskSn
   }
 
   quickBuildTask = task
-  sendQuickBuildTaskUpdate(task)
+  sendQuickBuildTaskUpdate(task, true)
   appendQuickBuildLog(task, '快速构建任务已进入后台')
   void runQuickBuildTask(task)
 
@@ -1703,26 +1797,15 @@ function resolveQuickBuildRestartCwd(input: QuickBuildRestartInput = {}): string
   return resolveQuickBuildCwd()
 }
 
-function openMacAppInstance(appPath: string): Promise<void> {
-  return new Promise((resolveOpen, rejectOpen) => {
-    execFile('open', ['-n', appPath], { timeout: 10000 }, (error, _stdout, stderr) => {
-      if (error) {
-        rejectOpen(new Error(stderr?.trim() || error.message))
-        return
-      }
-
-      resolveOpen()
-    })
-  })
-}
-
 async function restartQuickBuildApp(input: QuickBuildRestartInput = {}, ownerWindow: BrowserWindow | null = getPrimaryWindow()): Promise<QuickBuildRestartResult> {
   if (process.platform !== 'darwin') {
     throw new Error('快速重启只支持 macOS app')
   }
 
   const cwd = resolveQuickBuildRestartCwd(input)
-  const appPath = join(cwd, 'dist', 'ForgeDesk.app')
+  if (!quickBuildTask || quickBuildTask.status !== 'succeeded' || resolve(quickBuildTask.cwd) !== resolve(cwd) || input.taskId && input.taskId !== quickBuildTask.id) throw new Error('请选择本次成功构建的任务后再重启')
+  const appPath = validateQuickBuildArtifact(quickBuildTask)
+  await new Promise<void>((yes, no) => execFile('codesign', ['--verify', '--deep', '--strict', appPath], { timeout: 30000 }, error => error ? no(error) : yes()))
 
   let appStats
 
@@ -1742,10 +1825,11 @@ async function restartQuickBuildApp(input: QuickBuildRestartInput = {}, ownerWin
     return { appPath, restarted: false }
   }
 
-  await openMacAppInstance(appPath)
-
+  await stopRunningCloseGuardActivities()
+  // Electron's relauncher waits for this process to exit. Opening the new app
+  // first would make it lose the shared profile lock and immediately quit.
+  app.relaunch({ execPath: join(appPath, 'Contents', 'MacOS', 'ForgeDesk'), args: [] })
   forceQuitRequested = true
-  stopRunningCloseGuardActivities()
   setTimeout(() => app.quit(), 100)
 
   return { appPath, restarted: true }
@@ -1856,7 +1940,7 @@ function sendCodexMonitorAlert(alert: CodexUncommittedAlert): void {
 
   const notification = new Notification({
     body: `${alert.projectName || '未关联项目'} · ${alert.filesChanged} 个文件仍有未提交改动`,
-    title: 'Codex 执行完成，但工作区未提交'
+    title: alert.providerId === 'cursor' ? 'Cursor Agent 已结束，但工作区未提交' : 'Codex 执行完成，但工作区未提交'
   })
   notification.on('click', () => {
     const focusPayload = serializeGitIpcPayload('codex:project-monitor:focus', alert)
@@ -2052,8 +2136,9 @@ function runGitInPath(localPath: string, args: string[]): Promise<string> {
   })
 }
 
-function runGitLog(localPath: string, options: { sinceDate?: string; untilDate?: string; branchName?: string; allRefs?: boolean; offset?: number; limit?: number } = {}): Promise<string> {
+function runGitLog(localPath: string, options: { sinceDate?: string; untilDate?: string; branchName?: string; allRefs?: boolean; offset?: number; limit?: number; topological?: boolean } = {}): Promise<string> {
   const args = ['-C', localPath, 'log']
+  if (options.topological) args.push('--topo-order')
 
   if (options.sinceDate) {
     args.push(`--since=${options.sinceDate}`)
@@ -2228,6 +2313,7 @@ function getDatabase(): Database.Database {
   database.pragma('journal_mode = WAL')
   database.pragma('foreign_keys = ON')
   migrateDatabase(database)
+  new RailwayOAuthManager(database, { codec: safeStorage, openExternal: (url) => shell.openExternal(url) })
   return database
 }
 
@@ -2357,11 +2443,11 @@ function migrateDatabase(db: Database.Database): void {
   migrateCodemagicRepositoryBindingTable(db)
   migrateReleasePublishTaskTable(db)
   migrateProjectDeploymentTables(db)
+  migrateProjectServiceOwnership(db)
   recoverProjectDeploymentTasks(db)
   migrateMonthlyPerformanceTables(db)
   migrateResourceGovernanceTables(db)
   migrateCodexTaskTables(db)
-  migrateManagedTaskTables(db)
   migrateProjectGroupTables(db)
   migrateCodexProjectMonitorTables(db)
   migrateCodexSiteTables(db)
@@ -2393,6 +2479,7 @@ function migrateDatabase(db: Database.Database): void {
   addColumnIfMissing(db, 'repositories', 'remote_alignment_json', "TEXT NOT NULL DEFAULT '{}'")
   addColumnIfMissing(db, 'git_commits', 'branch_name', "TEXT NOT NULL DEFAULT ''")
   addColumnIfMissing(db, 'projects', 'is_favorite', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing(db, 'projects', 'archived_at', 'TEXT DEFAULT NULL')
 }
 
 function addColumnIfMissing(db: Database.Database, table: string, column: string, definition: string): void {
@@ -2423,6 +2510,7 @@ function createProjectId(name: string): string {
 function mapProjectRow(row: Record<string, unknown>): ProjectRecord {
   return {
     id: String(row.id),
+    archivedAt: row.archived_at ? String(row.archived_at) : null,
     name: String(row.name),
     groupId: String(row.group_id ?? '') || null,
     description: String(row.description ?? ''),
@@ -2496,10 +2584,11 @@ function getProjectOrThrow(projectId: string): ProjectRecord {
   return mapProjectRow(row)
 }
 
-function listRepositories(projectId?: string): RepositoryRecord[] {
+function listRepositories(projectId?: string, includeUnavailable = false): RepositoryRecord[] {
+  const activeFilter=includeUnavailable?'':' AND active = 1'
   const statement = projectId
-    ? getDatabase().prepare('SELECT * FROM repositories WHERE project_id = ? AND active = 1 ORDER BY relative_path ASC, name ASC')
-    : getDatabase().prepare('SELECT * FROM repositories WHERE active = 1 ORDER BY relative_path ASC, name ASC')
+    ? getDatabase().prepare(`SELECT * FROM repositories WHERE project_id = ?${activeFilter} ORDER BY relative_path ASC, name ASC`)
+    : getDatabase().prepare(`SELECT * FROM repositories WHERE 1 = 1${activeFilter} ORDER BY relative_path ASC, name ASC`)
   const rows = projectId ? statement.all(projectId) : statement.all()
   return rows.map((row) => mapRepositoryRow(row as Record<string, unknown>))
 }
@@ -2693,15 +2782,27 @@ function deleteProject(projectId: string): WorkspaceSnapshot {
     throw new Error('项目不存在')
   }
 
-  db.prepare('DELETE FROM projects WHERE id = ?').run(projectId)
-  return getWorkspaceSnapshot()
+  const tasks = taskWorkspace.get()
+  db.transaction(() => {
+    tasks.detachProject(projectId)
+    db.prepare('DELETE FROM projects WHERE id = ?').run(projectId)
+  })()
+  return publishProjectCatalog()
 }
 
 function getWorkspaceSnapshot(): WorkspaceSnapshot {
   return {
     projects: listProjects(),
-    repositories: listRepositories()
+    repositories: listRepositories(undefined,true)
   }
+}
+
+function publishProjectCatalog(): WorkspaceSnapshot {
+  const snapshot = getWorkspaceSnapshot()
+  const payload = serializeGitIpcPayload('workspace:updated', snapshot)
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send('workspace:updated', payload)
+  taskWorkspace.changed()
+  return snapshot
 }
 
 function upsertRepository(projectId: string, repository: RepositoryScanResult): RepositoryRecord {
@@ -3035,13 +3136,13 @@ async function findAvailableSshKeyPath(): Promise<string> {
   }
 }
 
-function createWindow(show = true): void {
+function createWindow(show = true, projectId?: string): void {
   const mainWindow = new BrowserWindow({
     show,
     width: 1360,
     height: 900,
-    minWidth: 1080,
-    minHeight: 720,
+    minWidth: 720,
+    minHeight: 600,
     title: 'ForgeDesk',
     ...(process.platform === 'darwin'
       ? {
@@ -3066,9 +3167,13 @@ function createWindow(show = true): void {
   })
 
   if (isDev && process.env.ELECTRON_RENDERER_URL) {
-    mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
+    const rendererUrl = new URL(process.env.ELECTRON_RENDERER_URL)
+    if (projectId) {
+      rendererUrl.searchParams.set('projectId', projectId)
+    }
+    mainWindow.loadURL(rendererUrl.toString())
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'), projectId ? { query: { projectId } } : undefined)
   }
 }
 
@@ -3156,6 +3261,15 @@ function createUnavailableRepositoryScan(localPath: string, context: RepositoryS
   }
 }
 
+async function readRepositoryRemotes(git: ReturnType<typeof simpleGit>): Promise<GitRemote[]> {
+  const remotes = await git.getRemotes(true)
+  return remotes.map(({ name, refs }) => ({
+    name,
+    fetchUrl: refs.fetch ?? '',
+    pushUrl: refs.push ?? ''
+  }))
+}
+
 async function scanRepository(localPath: string, context: RepositoryScanContext = {}): Promise<RepositoryScanResult | null> {
   const normalizedPath = resolve(expandHomePath(localPath))
 
@@ -3163,11 +3277,11 @@ async function scanRepository(localPath: string, context: RepositoryScanContext 
     return context.repositoryKind === 'submodule' ? createUnavailableRepositoryScan(normalizedPath, context) : null
   }
 
-  const git = simpleGit(normalizedPath)
-  const [status, log, gitRemotes, branchInfo, localUserName, localUserEmail, effectiveUserName, effectiveUserEmail, branchName, checkedOutCommit] = await Promise.all([
+  const git = simpleGit(normalizedPath).env('GIT_OPTIONAL_LOCKS', '0')
+  const [status, log, remotes, branchInfo, localUserName, localUserEmail, effectiveUserName, effectiveUserEmail, branchName, checkedOutCommit] = await Promise.all([
     git.status(),
     git.log({ maxCount: 1 }).catch(() => ({ latest: undefined })),
-    git.getRemotes(true),
+    readRepositoryRemotes(git),
     listRepositoryBranches(normalizedPath),
     runGitInPath(normalizedPath, ['config', '--local', 'user.name']),
     runGitInPath(normalizedPath, ['config', '--local', 'user.email']),
@@ -3177,11 +3291,6 @@ async function scanRepository(localPath: string, context: RepositoryScanContext 
     runGitInPath(normalizedPath, ['rev-parse', 'HEAD'])
   ])
   const latest = log.latest
-  const remotes = gitRemotes.map((remote) => ({
-    name: remote.name,
-    fetchUrl: remote.refs.fetch ?? '',
-    pushUrl: remote.refs.push ?? ''
-  }))
   const origin = remotes.find((remote) => remote.name === 'origin') ?? remotes[0]
   const currentBranch = branchName || status.current || 'detached'
   const defaultBranch = status.tracking ? status.tracking.replace(/^[^/]+\//, '') : currentBranch
@@ -3671,12 +3780,12 @@ function mapCommitRecord(
   }
 }
 
-async function listLifecycleBranchRefs(localPath: string, branchName: string): Promise<string[]> {
-  const output = await runGitInPathOptional(localPath, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'])
+async function listLifecycleRemoteBranchRefs(localPath: string, remoteName: string, branchName: string): Promise<string[]> {
+  const output = await runGitInPathOptional(localPath, ['for-each-ref', '--format=%(refname)', `refs/remotes/${remoteName}/${branchName}`])
   return output
     .split(/\r?\n/)
     .map((ref) => ref.trim())
-    .filter((ref) => matchesLifecycleBranchRef(ref, branchName))
+    .filter((ref) => matchesLifecycleRemoteBranchRef(ref, remoteName, branchName))
 }
 
 async function listReachableCommitHashes(localPath: string, refs: string[]): Promise<Set<string>> {
@@ -3694,20 +3803,20 @@ async function enrichCommitLifecycles(repository: RepositoryRecord, commits: Git
   }
 
   const config = getProjectCommitStatusConfig(getDatabase(), repository.projectId)
-  const [mainRefs, testBranchRefs, manualStatuses] = await Promise.all([
-    listLifecycleBranchRefs(repository.localPath, 'main'),
-    listLifecycleBranchRefs(repository.localPath, config.testBranchName),
+  const [productionRefs, testBranchRefs, manualStatuses] = await Promise.all([
+    listLifecycleRemoteBranchRefs(repository.localPath, config.productionRemoteName, 'main'),
+    listLifecycleRemoteBranchRefs(repository.localPath, config.testRemoteName, config.testBranchName),
     Promise.resolve(listRepositoryCommitTestStatuses(getDatabase(), repository.id, commits.map((commit) => commit.hash)))
   ])
-  const [mainCommitHashes, testBranchCommitHashes] = await Promise.all([
-    listReachableCommitHashes(repository.localPath, mainRefs),
+  const [productionCommitHashes, testBranchCommitHashes] = await Promise.all([
+    listReachableCommitHashes(repository.localPath, productionRefs),
     listReachableCommitHashes(repository.localPath, testBranchRefs)
   ])
 
   return commits.map((commit) => {
     const lifecycle = resolveCommitLifecycle({
-      inMain: mainCommitHashes.has(commit.hash),
-      inTestBranch: testBranchCommitHashes.has(commit.hash),
+      inProductionRemote: productionCommitHashes.has(commit.hash),
+      inTestRemoteBranch: testBranchCommitHashes.has(commit.hash),
       manualStatus: manualStatuses.get(commit.hash)?.status
     })
 
@@ -3818,11 +3927,13 @@ async function getRepositoryCommitDiff(repositoryId: string, commitHash: string,
 }
 
 function getRepositoryOrThrow(repositoryId: string): RepositoryRecord {
-  const repository = listRepositories().find((item) => item.id === repositoryId)
+  const row = getDatabase().prepare('SELECT * FROM repositories WHERE id = ? AND active = 1').get(repositoryId) as Record<string, unknown> | undefined
 
-  if (!repository) {
+  if (!row) {
     throw new Error('仓库不存在')
   }
+
+  const repository = mapRepositoryRow(row)
 
   if (!existsSync(join(repository.localPath, '.git'))) {
     throw new Error('仓库已不存在或不是 Git 仓库')
@@ -3832,6 +3943,7 @@ function getRepositoryOrThrow(repositoryId: string): RepositoryRecord {
 }
 
 async function rescanRepositoryRecord(repository: RepositoryRecord): Promise<RepositoryRecord> {
+  repositoryWorkspaceStatusCache.invalidate(repository.id)
   const scanned = await scanRepository(repository.localPath, {
     repositoryKind: repository.repositoryKind,
     parentRepositoryId: repository.parentRepositoryId,
@@ -3846,6 +3958,20 @@ async function rescanRepositoryRecord(repository: RepositoryRecord): Promise<Rep
   }
 
   return upsertRepository(repository.projectId, scanned)
+}
+
+async function refreshRepositoryRemotes(repositoryId: string): Promise<RepositoryRecord> {
+  const repository = getRepositoryOrThrow(repositoryId)
+  const remotes = await readRepositoryRemotes(simpleGit(repository.localPath))
+
+  // Re-read the record in case a Git operation updated it during this check.
+  const current = getRepositoryOrThrow(repositoryId)
+  const unchanged = current.remoteCount === remotes.length && current.remotes.length === remotes.length &&
+    remotes.every((remote, index) => {
+      const cached = current.remotes[index]
+      return remote.name === cached.name && remote.fetchUrl === cached.fetchUrl && remote.pushUrl === cached.pushUrl
+    })
+  return unchanged ? current : rescanRepositoryRecord(current)
 }
 
 async function listGitRemoteNames(localPath: string): Promise<string[]> {
@@ -4043,6 +4169,117 @@ async function pushRepositoryMissingTags(repositoryId: string, input: { tagName?
   return { snapshot: nextSnapshot, pushed, failed }
 }
 
+function formatGitBranchPruneFailure(remote: string, branch: string, result: GitCommandResult): string {
+  return `${remote}/${branch}: ${result.stderr || result.stdout || 'Git 操作失败'}`
+}
+
+async function pruneRepositoryBranches(repositoryId: string, operationId?: string): Promise<GitBranchPruneResult> {
+  return withSavedSshPassphrases(async (env) => {
+    const repository = getRepositoryOrThrow(repositoryId)
+    const mainBranch = 'main'
+    const initialStatus = await getRepositoryWorkspaceStatus(repositoryId)
+
+    if (initialStatus.files.length > 0) {
+      throw new Error('分支修剪前请先提交、暂存或还原当前工作区改动')
+    }
+
+    const mainExists = await runGitInPathResult(repository.localPath, ['show-ref', '--verify', '--quiet', `refs/heads/${mainBranch}`], { env, operationId })
+    if (!mainExists.ok) {
+      throw new Error('当前仓库没有本地 main 分支，无法执行分支修剪')
+    }
+
+    if (initialStatus.branch !== mainBranch) {
+      const switched = await runGitInPathResult(repository.localPath, ['switch', mainBranch], { env, operationId })
+      if (!switched.ok) throw new Error(switched.stderr || switched.stdout || '无法切换到 main 分支')
+    }
+
+    const remoteNames = await listGitRemoteNames(repository.localPath)
+    if (remoteNames.length === 0) throw new Error('当前仓库没有远端配置')
+
+    for (const remote of remoteNames) {
+      const fetched = await runGitInPathResult(repository.localPath, ['fetch', remote, '--prune'], { env, operationId })
+      if (!fetched.ok) throw new Error(`${remote} Fetch 失败：${fetched.stderr || fetched.stdout || 'Git 操作失败'}`)
+    }
+
+    const localBranches = parseBranchList(await runGitInPathStrict(repository.localPath, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'], { env, operationId }))
+    const remoteBranches = new Map<string, string[]>()
+    for (const remote of remoteNames) {
+      const branches = parseBranchList(await runGitInPathStrict(repository.localPath, ['for-each-ref', '--format=%(refname:strip=3)', `refs/remotes/${remote}/`], { env, operationId }))
+        .filter((branch) => branch && branch !== 'HEAD')
+      remoteBranches.set(remote, branches)
+    }
+
+    const deletedLocalBranches: string[] = []
+    const deletedRemoteBranches: Array<{ remote: string; branch: string }> = []
+    const pushedBranches: Array<{ remote: string; branch: string }> = []
+    const outputs: string[] = []
+    const errors: string[] = []
+    const unmergedLocalBranches = new Set<string>()
+
+    for (const branch of localBranches) {
+      if (branch === mainBranch) continue
+      const merged = await runGitInPathResult(repository.localPath, ['merge-base', '--is-ancestor', branch, mainBranch], { env, operationId })
+      if (!merged.ok && merged.exitCode !== 1) {
+        errors.push(`无法判断本地分支 ${branch} 是否已合并：${merged.stderr || merged.stdout}`)
+        continue
+      }
+      if (!merged.ok) {
+        unmergedLocalBranches.add(branch)
+        continue
+      }
+
+      const deleted = await runGitInPathResult(repository.localPath, ['branch', '-d', branch], { env, operationId })
+      if (deleted.ok) {
+        deletedLocalBranches.push(branch)
+        if (deleted.stdout) outputs.push(deleted.stdout)
+      } else {
+        errors.push(`删除本地分支 ${branch} 失败：${deleted.stderr || deleted.stdout}`)
+      }
+    }
+
+    for (const remote of remoteNames) {
+      for (const branch of remoteBranches.get(remote) ?? []) {
+        if (branch === mainBranch || unmergedLocalBranches.has(branch)) continue
+        const merged = await runGitInPathResult(repository.localPath, ['merge-base', '--is-ancestor', `refs/remotes/${remote}/${branch}`, mainBranch], { env, operationId })
+        if (!merged.ok && merged.exitCode !== 1) {
+          errors.push(`无法判断远端分支 ${remote}/${branch} 是否已合并：${merged.stderr || merged.stdout}`)
+          continue
+        }
+        if (!merged.ok) continue
+
+        const deleted = await runGitInPathResult(repository.localPath, ['push', remote, '--delete', branch], { env, operationId })
+        if (deleted.ok) {
+          deletedRemoteBranches.push({ remote, branch })
+          if (deleted.stdout) outputs.push(deleted.stdout)
+        } else {
+          errors.push(formatGitBranchPruneFailure(remote, branch, deleted))
+        }
+      }
+    }
+
+    for (const branch of unmergedLocalBranches) {
+      for (const remote of remoteNames) {
+        const pushed = await runGitInPathResult(repository.localPath, ['push', remote, branch], { env, operationId })
+        if (pushed.ok) {
+          pushedBranches.push({ remote, branch })
+          if (pushed.stdout) outputs.push(pushed.stdout)
+        } else {
+          errors.push(formatGitBranchPruneFailure(remote, branch, pushed))
+        }
+      }
+    }
+
+    for (const remote of remoteNames) {
+      const fetched = await runGitInPathResult(repository.localPath, ['fetch', remote, '--prune'], { env, operationId })
+      if (!fetched.ok) errors.push(`${remote} 最终 Fetch 失败：${fetched.stderr || fetched.stdout || 'Git 操作失败'}`)
+    }
+
+    const rescannedRepository = await rescanRepositoryRecord(repository)
+    const status = await getRepositoryWorkspaceStatus(repositoryId)
+    return { ok: errors.length === 0, repository: rescannedRepository, status, mainBranch, deletedLocalBranches, deletedRemoteBranches, pushedBranches, stdout: outputs.join('\n'), stderr: errors.join('\n') }
+  })
+}
+
 async function switchRepositoryBranch(repositoryId: string, input: GitBranchSwitchInput): Promise<RepositoryRecord> {
   const repository = getRepositoryOrThrow(repositoryId)
 
@@ -4051,10 +4288,14 @@ async function switchRepositoryBranch(repositoryId: string, input: GitBranchSwit
   return rescanRepositoryRecord(repository)
 }
 
-const serviceMonitorIntervalMs = 5 * 60 * 1000
 const serviceMonitorRetentionDays = 30
 let serviceMonitorTimer: NodeJS.Timeout | null = null
 let serviceMonitorRunning = false
+const serviceHealthChecker = new ServiceHealthChecker(projectIds => {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) for (const projectId of projectIds) window.webContents.send('project:operations:updated', projectId)
+  }
+})
 
 function getServiceMonitorCutoffIso(): string {
   return new Date(Date.now() - serviceMonitorRetentionDays * 24 * 60 * 60 * 1000).toISOString()
@@ -4062,30 +4303,10 @@ function getServiceMonitorCutoffIso(): string {
 
 async function checkProjectServicesNow(projectId?: string): Promise<ProjectServiceRecord[]> {
   const db = getDatabase()
-  const services = projectId ? listProjectServiceRecords(db, projectId) : listAllProjectServiceRecords(db)
-
-  for (const service of services) {
-    if (!service.enabled) {
-      continue
-    }
-
-    for (const domain of service.domains) {
-      if (!isMonitorableServiceDomain(domain, service.provider)) {
-        continue
-      }
-
-      const result = await checkServiceDomain(domain)
-      recordServiceMonitorCheck(db, {
-        projectId: projectId ?? '',
-        serviceId: service.id,
-        domainId: domain.id,
-        ...result
-      })
-    }
-  }
+  const services = await serviceHealthChecker.check(db, { projectId })
 
   deleteOldServiceMonitorHistory(db, getServiceMonitorCutoffIso())
-  return projectId ? listProjectServiceRecords(db, projectId) : listAllProjectServiceRecords(db)
+  return services
 }
 
 async function runServiceMonitorSweep(projectId?: string): Promise<void> {
@@ -4111,9 +4332,9 @@ function startServiceMonitorScheduler(): void {
 
   serviceMonitorTimer = setInterval(() => {
     runServiceMonitorSweep().catch((error) => console.error('Service monitor sweep failed', error))
-  }, serviceMonitorIntervalMs)
+  }, serviceHealthIntervalMs)
   serviceMonitorTimer.unref?.()
-  setTimeout(() => runServiceMonitorSweep().catch((error) => console.error('Service monitor sweep failed', error)), 10000).unref?.()
+  setTimeout(() => runServiceMonitorSweep().catch((error) => console.error('Service monitor sweep failed', error)), serviceHealthStartupDelayMs).unref?.()
 }
 
 async function runRepositoryGitCommand(input: GitCommandRequest): Promise<GitCommandResult> {
@@ -4141,11 +4362,18 @@ function resolveRepositoryFilePath(repository: RepositoryRecord, filePath: strin
   return normalizedPath
 }
 
+const repositoryWorkspaceStatusCache = new AsyncReadCache<GitWorkspaceStatus>(1500)
+
 async function getRepositoryWorkspaceStatus(repositoryId: string): Promise<GitWorkspaceStatus> {
+  return repositoryWorkspaceStatusCache.get(repositoryId,()=>loadRepositoryWorkspaceStatus(repositoryId))
+}
+
+async function loadRepositoryWorkspaceStatus(repositoryId: string): Promise<GitWorkspaceStatus> {
   const repository = getRepositoryOrThrow(repositoryId)
-  const [statusOutput, branch] = await Promise.all([
-    runGitInPathStrict(repository.localPath, ['status', '--porcelain=v1', '-z'], { preserveOutput: true }),
-    runGitInPath(repository.localPath, ['branch', '--show-current'])
+  const [statusOutput, branch, headHash] = await Promise.all([
+    runGitInPathStrict(repository.localPath, ['status', '--porcelain=v1', '-z'], { preserveOutput: true, env: { GIT_OPTIONAL_LOCKS: '0' } }),
+    runGitInPath(repository.localPath, ['branch', '--show-current']),
+    runGitInPath(repository.localPath, ['rev-parse', '--verify', 'HEAD'])
   ])
   const files = parsePorcelainStatus(statusOutput)
   const currentBranch = branch || repository.currentBranch
@@ -4163,7 +4391,7 @@ async function getRepositoryWorkspaceStatus(repositoryId: string): Promise<GitWo
       })
   )
 
-  return { repositoryId, branch, files, conflicts, pushTargets }
+  return { repositoryId, branch, headHash, files, conflicts, pushTargets }
 }
 
 function parseGitCount(output: string): number {
@@ -4178,12 +4406,15 @@ function mergeTreeCheckIsUnsupported(result: GitCommandResult): boolean {
 
 async function analyzeRepositoryMerge(repositoryId: string, input: GitMergeAnalysisInput): Promise<GitMergeAnalysis> {
   const repository = getRepositoryOrThrow(repositoryId)
-  const status = await getRepositoryWorkspaceStatus(repositoryId)
+  const status = await loadRepositoryWorkspaceStatus(repositoryId)
   const currentBranch = status.branch || repository.currentBranch || 'HEAD'
   const source = input.source.trim()
   const target = input.target.trim()
   const issues: string[] = []
   const warnings: string[] = []
+
+  const indexLockIssue = await getRepositoryIndexLockIssue(repository.localPath, runGitInPathStrict)
+  if (indexLockIssue) issues.push(indexLockIssue)
 
   if (!source) {
     issues.push('请选择要合并进来的分支')
@@ -4290,6 +4521,10 @@ async function analyzeRepositoryMerge(repositoryId: string, input: GitMergeAnaly
 
 async function runRepositoryWriteOperation(repositoryId: string, args: string[], options: GitExecutionOptions = {}): Promise<GitOperationResult> {
   const repository = getRepositoryOrThrow(repositoryId)
+  if (['add', 'commit', 'merge', 'pull'].includes(args[0])) {
+    const indexLockIssue = await getRepositoryIndexLockIssue(repository.localPath, runGitInPathStrict)
+    if (indexLockIssue) throw new Error(indexLockIssue)
+  }
   const result = await runGitInPathResult(repository.localPath, args, options)
   if (isGitOperationCancelled(options.operationId)) {
     throw new Error('Git 操作已终止')
@@ -4330,15 +4565,35 @@ async function commitRepositoryChanges(repositoryId: string, input: GitCommitInp
   }
 }
 
+async function assertLocalPushSourceBranch(repository: RepositoryRecord, input: GitPushInput): Promise<void> {
+  if (input.mode === 'all-local-refs') {
+    const result = await runGitInPathResult(repository.localPath, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/heads'])
+
+    if (!result.ok || !result.stdout.trim()) {
+      throw new Error('当前仓库没有可推送的本地分支')
+    }
+
+    return
+  }
+
+  const branch = input.branch
+  const result = await runGitInPathResult(repository.localPath, buildGitVerifyRefArgs(`refs/heads/${branch.trim()}`))
+
+  if (!result.ok) {
+    throw new Error(`找不到本地源分支：${branch.trim()}`)
+  }
+}
+
 async function pushRepositoryChanges(repositoryId: string, input: GitPushInput, operationId?: string): Promise<GitOperationResult> {
   return withSavedSshPassphrases(async (env) => {
     const operationArgs = buildGitPushOperationArgs(input)
+    const repository = getRepositoryOrThrow(repositoryId)
+    await assertLocalPushSourceBranch(repository, input)
 
     if (operationArgs.length === 1) {
       return runRepositoryWriteOperation(repositoryId, operationArgs[0], { env, operationId })
     }
 
-    const repository = getRepositoryOrThrow(repositoryId)
     const results = []
 
     for (const args of operationArgs) {
@@ -4379,6 +4634,7 @@ async function pushRepositoryTaskChanges(repositoryId: string, input: GitPushInp
   return withSavedSshPassphrases(async (env) => {
     const repository = getRepositoryOrThrow(repositoryId)
     const operationArgs = buildGitPushOperationArgs(input)
+    await assertLocalPushSourceBranch(repository, input)
     const results: GitCommandResult[] = []
 
     for (const args of operationArgs) {
@@ -4394,15 +4650,23 @@ async function pushRepositoryTaskChanges(repositoryId: string, input: GitPushInp
     }
 
     const failedResult = results.find((result) => !result.ok)
+    const operationResults = results.map((result) => ({
+      remote: String(result.args[1] ?? ''),
+      kind: describeGitPushOperation(result.args),
+      ok: result.ok,
+      stdout: result.stdout,
+      stderr: result.stderr
+    }))
     return {
       ok: results.every((result) => result.ok),
-      branch: input.branch,
+      branch: input.mode === 'all-local-refs' ? '全部本地引用' : input.branch,
       pushTargets: repository.pushTargets.map((target) => ({
         remote: target.remote,
         branch: target.branch,
-        ahead: target.branch === input.branch && operationArgs.some((args) => args[1] === target.remote) && !failedResult ? 0 : target.ahead,
+        ahead: input.mode !== 'all-local-refs' && target.branch === input.branch && operationArgs.some((args) => args[1] === target.remote) && !failedResult ? 0 : target.ahead,
         hasRemoteBranch: target.hasRemoteBranch
       })),
+      operationResults,
       stdout: results.map((result) => result.stdout).filter(Boolean).join('\n'),
       stderr: failedResult ? failedResult.stderr || failedResult.stdout || '部分远端推送失败' : results.map((result) => result.stderr).filter(Boolean).join('\n')
     }
@@ -6433,7 +6697,8 @@ async function applyRepositoryConflictResolution(repositoryId: string, filePath:
 
 async function listRepositoryCommits(
   repositoryId: string,
-  options: { startDate?: string; endDate?: string; branchName?: string; offset?: number; limit?: number } = {}
+  options: { startDate?: string; endDate?: string; branchName?: string; offset?: number; limit?: number } = {},
+  topological = false
 ): Promise<GitCommitRecord[]> {
   const repository = listRepositories().find((item) => item.id === repositoryId)
 
@@ -6462,6 +6727,7 @@ async function listRepositoryCommits(
     untilDate: until,
     branchName: options.branchName,
     allRefs: !options.branchName,
+    topological,
     offset,
     limit
   })
@@ -6498,22 +6764,22 @@ async function setRepositoryCommitTestStatus(
   }
 
   const config = getProjectCommitStatusConfig(getDatabase(), repository.projectId)
-  const [mainRefs, testBranchRefs, manualStatuses] = await Promise.all([
-    listLifecycleBranchRefs(repository.localPath, 'main'),
-    listLifecycleBranchRefs(repository.localPath, config.testBranchName),
+  const [productionRefs, testBranchRefs, manualStatuses] = await Promise.all([
+    listLifecycleRemoteBranchRefs(repository.localPath, config.productionRemoteName, 'main'),
+    listLifecycleRemoteBranchRefs(repository.localPath, config.testRemoteName, config.testBranchName),
     Promise.resolve(listRepositoryCommitTestStatuses(getDatabase(), repository.id, [resolvedHash]))
   ])
-  const [mainCommitHashes, testBranchCommitHashes] = await Promise.all([
-    listReachableCommitHashes(repository.localPath, mainRefs),
+  const [productionCommitHashes, testBranchCommitHashes] = await Promise.all([
+    listReachableCommitHashes(repository.localPath, productionRefs),
     listReachableCommitHashes(repository.localPath, testBranchRefs)
   ])
   const lifecycle = resolveCommitLifecycle({
-    inMain: mainCommitHashes.has(resolvedHash),
-    inTestBranch: testBranchCommitHashes.has(resolvedHash),
+    inProductionRemote: productionCommitHashes.has(resolvedHash),
+    inTestRemoteBranch: testBranchCommitHashes.has(resolvedHash),
     manualStatus: manualStatuses.get(resolvedHash)?.status
   })
 
-  assertCommitLifecycleEditable(lifecycle, config.testBranchName)
+  assertCommitLifecycleEditable(lifecycle, config.testRemoteName, config.testBranchName)
 
   return saveRepositoryCommitTestStatus(getDatabase(), { repositoryId: repository.id, commitHash: resolvedHash, status: input.status })
 }
@@ -6686,7 +6952,7 @@ async function scanRepositoryTree(rootPath: string): Promise<RepositoryScanResul
 
   for (const repositoryPath of repositoryPaths) {
     const normalizedRepositoryPath = resolve(repositoryPath)
-    const submodules = await discoverSubmoduleTree(normalizedRepositoryPath, normalizedRoot, runGitInPath)
+    const submodules = await discoverSubmoduleTree(normalizedRepositoryPath, normalizedRoot, (path,args)=>runGitInPathStrict(path,args,{preserveOutput:true}).catch(()=>''))
 
     for (const submodule of submodules) {
       targets.set(submodule.localPath, {
@@ -6908,7 +7174,7 @@ registerGitIpc(
     })
 
     transaction()
-    return getWorkspaceSnapshot()
+    return publishProjectCatalog()
   }
 )
 
@@ -6955,7 +7221,7 @@ registerGitIpc(
       `
       ).run(projectId, name, workspacePath, now, now)
 
-      return getWorkspaceSnapshot()
+      return publishProjectCatalog()
     } catch (error) {
       if (createdDirectory) {
         const contents = await readdir(workspacePath).catch(() => [])
@@ -7040,7 +7306,7 @@ registerGitIpc(
       })
 
       transaction()
-      return getWorkspaceSnapshot()
+      return publishProjectCatalog()
     } catch (error) {
       if (targetDirectoryCreated) {
         await rm(workspacePath, { recursive: true, force: true })
@@ -7076,7 +7342,7 @@ registerGitIpc(
         input.id
       )
 
-    return getWorkspaceSnapshot()
+    return publishProjectCatalog()
   }
 )
 
@@ -7099,22 +7365,40 @@ registerGitIpc(
   }
 )
 
+registerGitIpc('projects:archive', async (_event, input: { id: string; archived: boolean }): Promise<WorkspaceSnapshot> => {
+  setProjectArchived(getDatabase(), input)
+  return publishProjectCatalog()
+})
+
 registerGitIpc('projects:delete', async (_event, projectId: string): Promise<WorkspaceSnapshot> => deleteProject(projectId))
 
 registerGitIpc('project:repositories:rescan', async (_event, projectId: string): Promise<WorkspaceSnapshot> => rescanProjectRepositories(projectId))
+
+registerGitIpc('repository:record:remove', async (_event, repositoryId: string): Promise<WorkspaceSnapshot> => {
+  removeUnavailableRepositoryRecord(getDatabase(), repositoryId)
+  repositoryWorkspaceStatusCache.invalidate(repositoryId)
+  const snapshot = getWorkspaceSnapshot()
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send('workspace:updated', serializeGitIpcPayload('workspace:updated', snapshot))
+  }
+  return snapshot
+})
 
 registerGitIpc('project:repository:init', async (_event, projectId: string): Promise<WorkspaceSnapshot> => initializeProjectRepository(projectId))
 
 registerGitIpc('repositories:list', async (_event, projectId?: string): Promise<RepositoryRecord[]> => listRepositories(projectId))
 
-registerGitIpc('repository:detail', async (_event, repositoryId: string): Promise<RepositoryRecord> => {
+registerGitIpc('repository:detail', async (_event, repositoryId: string, refresh = true): Promise<RepositoryRecord> => {
   const existing = listRepositories().find((repository) => repository.id === repositoryId)
 
   if (!existing) {
     throw new Error('仓库不存在')
   }
 
-  return rescanRepositoryRecord(existing)
+  // Opening a project already has a persisted repository snapshot. Re-scanning
+  // every branch and remote here makes the first paint wait on many Git
+  // subprocesses. Callers doing an explicit refresh still get live data.
+  return refresh ? rescanRepositoryRecord(existing) : existing
 })
 
 registerGitIpc(
@@ -7126,7 +7410,7 @@ registerGitIpc(
 registerGitIpc(
   'repository:commit-graph',
   async (_event, repositoryId: string, options?: { startDate?: string; endDate?: string; branchName?: string; offset?: number; limit?: number }): Promise<GitCommitRecord[]> =>
-    listRepositoryCommits(repositoryId, options)
+    listRepositoryCommits(repositoryId, options, true)
 )
 
 registerGitIpc('project:commit-status:config:get', async (_event, projectId: string): Promise<ProjectCommitStatusConfig> =>
@@ -7159,11 +7443,15 @@ registerGitIpc(
     pushRepositoryMissingTags(repositoryId, input)
 )
 
+registerGitIpc('repository:remotes:refresh', async (_event, repositoryId: string): Promise<RepositoryRecord> => refreshRepositoryRemotes(repositoryId))
+
 registerGitIpc('repository:remote:save', async (_event, input: RepositoryRemoteInput): Promise<RepositoryRecord> => saveRepositoryRemote(input))
 
 registerGitIpc('repository:remote:delete', async (_event, repositoryId: string, remoteName: string): Promise<RepositoryRecord> => deleteRepositoryRemote(repositoryId, remoteName))
 
 registerGitIpc('repository:remote:fetch', async (_event, repositoryId: string, remoteName?: string, operationId?: string): Promise<RepositoryRecord> => fetchRepositoryRemote(repositoryId, remoteName, operationId))
+
+registerGitIpc('repository:branch:prune', async (_event, repositoryId: string, operationId?: string): Promise<GitBranchPruneResult> => pruneRepositoryBranches(repositoryId, operationId))
 
 registerGitIpc('repository:branch:switch', async (_event, repositoryId: string, input: GitBranchSwitchInput): Promise<RepositoryRecord> => switchRepositoryBranch(repositoryId, input))
 
@@ -7174,6 +7462,14 @@ registerGitIpc('repository:workspace-status', async (_event, repositoryId: strin
 registerGitIpc('repository:git-add', async (_event, repositoryId: string, input: GitAddInput): Promise<GitOperationResult> =>
   runRepositoryWriteOperation(repositoryId, buildGitAddArgs(input))
 )
+
+registerGitIpc('repository:git-pull', async (_event, repositoryId: string, input: {remote:string;branch:string}, operationId?:string): Promise<GitOperationResult> => {
+  const args=buildGitPullArgs(input),repository=getRepositoryOrThrow(repositoryId)
+  if(!repository.remotes.some(remote=>remote.name===input.remote.trim()))throw new Error('请选择已配置的远端')
+  const status=await loadRepositoryWorkspaceStatus(repositoryId)
+  if(!status.branch||status.files.length)throw new Error('拉取前请切换到本地分支，并提交或处理工作区改动')
+  return withSavedSshPassphrases(env=>runRepositoryWriteOperation(repositoryId,args,{env,operationId}))
+})
 
 registerGitIpc('repository:git-commit', async (_event, repositoryId: string, input: GitCommitInput): Promise<GitOperationResult> =>
   commitRepositoryChanges(repositoryId, input)
@@ -7451,13 +7747,52 @@ ipcMain.handle(
     previewDataSourceS3Object(getDatabase(), connectionId, input)
 )
 
-ipcMain.handle('service:connections:list', async (): Promise<ServiceConnectionRecord[]> => listServiceConnectionRecords(getDatabase()))
+ipcMain.handle('service:connections:list', async (_event, projectId?: string): Promise<ServiceConnectionRecord[]> => listServiceConnectionRecords(getDatabase(), projectId))
 
-ipcMain.handle('service:connection:save', async (_event, input: ServiceConnectionInput): Promise<ServiceConnectionRecord> => saveServiceConnectionRecord(getDatabase(), input))
+ipcMain.handle('service:railway:oauth:login', async (_event, input: RailwayOAuthLoginInput): Promise<ServiceConnectionRecord> => {
+  if (!input || typeof input.clientId !== 'string' || typeof input.name !== 'string') throw new Error('Railway 登录参数无效')
+  const db = getDatabase()
+  if (!input.projectId) throw new Error('请在项目运行配置中添加连接')
+  const existing = input.connectionId ? listServiceConnectionRecords(db, input.projectId).find((connection) => connection.id === input.connectionId) : undefined
+  if (input.connectionId && existing?.provider !== 'railway') throw new Error('Railway 连接不存在')
+  const manager = getRailwayOAuthManager(db)
+  const grant = await manager.login(input.clientId)
+  // A connection can be deleted or edited while the browser is open.
+  if (existing && !listServiceConnectionRecords(db).some((connection) => connection.id === existing.id && connection.updatedAt === existing.updatedAt)) {
+    throw new Error('Railway 连接已变更，请重新登录')
+  }
+  return db.transaction(() => {
+    const connection = saveServiceConnectionRecord(db, {
+      id: existing?.id, projectId: input.projectId, provider: 'railway', name: input.name, authMethod: 'oauth', railwayTokenType: 'account'
+    })
+    manager.save(connection.id, grant)
+    return listServiceConnectionRecords(db).find((item) => item.id === connection.id)!
+  })()
+})
 
-ipcMain.handle('service:connection:delete', async (_event, connectionId: string): Promise<ServiceConnectionRecord[]> =>
-  deleteServiceConnectionRecord(getDatabase(), connectionId)
-)
+ipcMain.handle('service:railway:oauth:cancel', () => getRailwayOAuthManager(getDatabase()).cancelLogin())
+
+ipcMain.handle('service:railway:oauth:disconnect', (_event, connectionId: string): ServiceConnectionRecord => {
+  const db = getDatabase()
+  const connection = listServiceConnectionRecords(db).find((item) => item.id === connectionId)
+  if (!connection || connection.provider !== 'railway' || connection.authMethod !== 'oauth') throw new Error('Railway OAuth 连接不存在')
+  getRailwayOAuthManager(db).disconnect(connectionId)
+  return listServiceConnectionRecords(db).find((item) => item.id === connectionId)!
+})
+
+ipcMain.handle('service:connection:save', async (_event, input: ServiceConnectionInput): Promise<ServiceConnectionRecord> => {
+  if (!input.projectId) throw new Error('请在项目运行配置中添加连接')
+  const connection = saveServiceConnectionRecord(getDatabase(), input)
+  for (const service of getDatabase().prepare('SELECT id FROM global_services WHERE connection_id = ?').all(connection.id) as { id: string }[]) broadcastServiceBindings(service.id)
+  return connection
+})
+
+ipcMain.handle('service:connection:delete', async (_event, connectionId: string): Promise<ServiceConnectionRecord[]> => {
+  const bindings = getDatabase().prepare('SELECT DISTINCT b.project_id FROM project_service_bindings b JOIN global_services s ON s.id = b.service_id WHERE s.connection_id = ?').all(connectionId) as { project_id: string }[]
+  const connections = deleteServiceConnectionRecord(getDatabase(), connectionId)
+  for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) for (const { project_id } of bindings) window.webContents.send('project:operations:updated', project_id)
+  return connections
+})
 
 ipcMain.handle(
   'service:connection:test',
@@ -7476,29 +7811,60 @@ ipcMain.handle('service:services:list', async (): Promise<ProjectServiceRecord[]
 
 ipcMain.handle('project:services:list', async (_event, projectId: string): Promise<ProjectServiceRecord[]> => listProjectServiceRecords(getDatabase(), projectId))
 
-ipcMain.handle('project:service:save', async (_event, input: ProjectServiceInput): Promise<ProjectServiceRecord> => saveProjectServiceRecord(getDatabase(), input))
+function broadcastServiceBindings(serviceId: string): void {
+  const projectIds = getDatabase().prepare('SELECT project_id FROM project_service_bindings WHERE service_id = ?').all(serviceId) as { project_id: string }[]
+  for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) for (const { project_id } of projectIds) window.webContents.send('project:operations:updated', project_id)
+}
+ipcMain.handle('project:service:save', async (_event, input: ProjectServiceInput): Promise<ProjectServiceRecord> => {
+  const service = saveProjectServiceRecord(getDatabase(), input)
+  broadcastServiceBindings(service.id)
+  return service
+})
 
 ipcMain.handle('service:external-project:alias:save', async (_event, input: ServiceExternalProjectAliasInput): Promise<ProjectServiceRecord[]> =>
   saveServiceExternalProjectAliasRecord(getDatabase(), input)
 )
 
-ipcMain.handle('project:service:bind', async (_event, input: { projectId: string; serviceId: string; repositoryId?: string }): Promise<ProjectServiceRecord[]> =>
-  bindProjectServiceRecord(getDatabase(), input)
-)
+ipcMain.handle('project:service:bind', async (_event, input: { projectId: string; serviceId: string; repositoryId?: string }): Promise<ProjectServiceRecord[]> => {
+  const services = bindProjectServiceRecord(getDatabase(), input)
+  broadcastServiceBindings(input.serviceId)
+  return services
+})
 
-ipcMain.handle('project:services:sync', async (_event, connectionId?: string): Promise<ProjectServiceRecord[]> => {
+ipcMain.handle('project:directory:summaries', (_event, input: { projectIds: string[] }) => readProjectDirectorySummaries(input, {
+  projectExists: id => !!getDatabase().prepare('SELECT id FROM projects WHERE id = ?').get(id),
+  tasks: ids => taskWorkspace.get().readDirectorySummaries(ids),
+  operations: id => readProjectOperations(getDatabase(), id),
+  servers: id => listProjectDeploymentTargets(getDatabase(), id).filter(target => ['ssh-pm2', 'docker-compose'].includes(target.provider)).map(target => ({ ...projectRuntime.read(target), name: target.displayName }))
+}))
+ipcMain.handle('project:operations:read', (_event, projectId: string) => readProjectOperations(getDatabase(), projectId))
+ipcMain.handle('project:operations:refresh', async (_event, input: { projectId: string; force?: boolean }) => {
+  const result = await refreshProjectOperations(getDatabase(), input)
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send('project:operations:updated', input.projectId)
+  return result
+})
+
+ipcMain.handle('project:services:sync', async (_event, connectionId?: string, projectId?: string): Promise<ProjectServiceRecord[]> => {
+  if (!projectId) throw new Error('请在项目内同步服务')
   const connections = connectionId
-    ? listServiceConnectionRecords(getDatabase()).filter((connection) => connection.id === connectionId)
-    : listServiceConnectionRecords(getDatabase())
+    ? listServiceConnectionRecords(getDatabase(), projectId).filter((connection) => connection.id === connectionId)
+    : listServiceConnectionRecords(getDatabase(), projectId)
+  if (connectionId && !connections.length) throw new Error('当前项目的平台连接不存在')
 
   for (const connection of connections) {
     await syncServiceConnection(getDatabase(), connection.id)
   }
 
-  return listAllProjectServiceRecords(getDatabase())
+  return listProjectServiceRecords(getDatabase(), projectId)
 })
 
 ipcMain.handle('service:monitor:check', async (_event, projectId?: string): Promise<ProjectServiceRecord[]> => checkProjectServicesNow(projectId))
+ipcMain.handle('service:monitor:check-scoped', async (_event, scope: ServiceHealthCheckScope): Promise<ProjectServiceRecord[]> => {
+  if (!scope || !scope.projectId && !scope.serviceId) throw new Error('请指定要检查的项目或服务')
+  const services = await serviceHealthChecker.check(getDatabase(), scope)
+  deleteOldServiceMonitorHistory(getDatabase(), getServiceMonitorCutoffIso())
+  return services
+})
 
 ipcMain.handle('service:monitor:latest', async (_event, projectId: string): Promise<ServiceMonitorCheckRecord[]> => listLatestServiceMonitorCheckRecords(getDatabase(), projectId))
 
@@ -7563,8 +7929,8 @@ ipcMain.handle('service:domain:config', async (_event, serviceId: string, domain
   inspectServiceDomainConfigRecord(getDatabase(), serviceId, domain)
 )
 
-ipcMain.handle('service:runtime:logs', async (_event, serviceId: string, environmentName: string): Promise<ServiceEnvironmentLogRecord[]> =>
-  listServiceRuntimeLogRecords(getDatabase(), serviceId, environmentName)
+ipcMain.handle('service:runtime:logs', async (_event, serviceId: string, environmentName: string, deploymentId?: string): Promise<ServiceEnvironmentLogRecord[]> =>
+  listServiceRuntimeLogRecords(getDatabase(), serviceId, environmentName, undefined, deploymentId)
 )
 
 ipcMain.handle(
@@ -7582,6 +7948,29 @@ ipcMain.handle(
   'project:deployment:targets:list',
   async (_event, projectId: string): Promise<ProjectDeploymentTarget[]> => listProjectDeploymentTargets(getDatabase(), projectId)
 )
+
+const projectRuntime = new ProjectRuntimeService()
+function runtimeTarget(projectId: string, targetId: string): ProjectDeploymentTarget {
+  getProjectOrThrow(projectId)
+  const target = listProjectDeploymentTargets(getDatabase(), projectId).find(item => item.id === targetId)
+  if (!target) throw new Error('部署目标不存在或不属于当前项目')
+  return target
+}
+ipcMain.handle('project:runtime:read', (_event, projectId: string) => {
+  getProjectOrThrow(projectId)
+  return listProjectDeploymentTargets(getDatabase(), projectId).filter(target => ['ssh-pm2', 'docker-compose'].includes(target.provider)).map(target => projectRuntime.read(target))
+})
+ipcMain.handle('project:runtime:refresh', (_event, input: { projectId: string; targetId: string }) => {
+  const target = runtimeTarget(input.projectId, input.targetId)
+  return withSavedSshPassphrases(env => projectRuntime.refresh(target, env)).then(snapshot => {
+    for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send('project:operations:updated', input.projectId)
+    return snapshot
+  })
+})
+ipcMain.handle('project:runtime:logs', (_event, input: { projectId: string; targetId: string }) => {
+  const target = runtimeTarget(input.projectId, input.targetId)
+  return withSavedSshPassphrases(env => projectRuntime.logs(target, env))
+})
 
 ipcMain.handle(
   'project:deployment:target:save',
@@ -7929,31 +8318,53 @@ ipcMain.handle(
 
 ipcMain.handle('codex:account:get', async (): Promise<CodexAccountInfo> => getActiveCodexAccountInfo(app.getPath('userData')))
 
+let codexConfigurationQueue: Promise<unknown> = Promise.resolve()
+function publishCodexConfiguration<T>(operation: () => Promise<T>): Promise<T> {
+  const task = codexConfigurationQueue.catch(() => undefined).then(async () => {
+    try { return await operation() } finally {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send('codex:configuration:updated')
+      }
+    }
+  })
+  codexConfigurationQueue = task
+  return task
+}
+
 ipcMain.handle('codex:accounts:list', async (): Promise<CodexAccountRegistryView> => listCodexAccounts(app.getPath('userData')))
 
 ipcMain.handle('codex:accounts:import', async (_event, input: CodexAccountImportInput): Promise<CodexAccountRegistryView> =>
-  importCodexAccount(app.getPath('userData'), input))
+  publishCodexConfiguration(() => importCodexAccount(app.getPath('userData'), input)))
 
 ipcMain.handle('codex:accounts:create', async (_event, input?: CodexAccountCreateInput): Promise<CodexAccountRegistryView> =>
-  createCodexAccount(app.getPath('userData'), input))
+  publishCodexConfiguration(() => createCodexAccount(app.getPath('userData'), input)))
 
 ipcMain.handle('codex:accounts:renewal-date:update', async (_event, accountId: string, input: CodexAccountRenewalDateInput): Promise<CodexAccountRegistryView> =>
-  updateCodexAccountRenewalDate(app.getPath('userData'), accountId, input))
+  publishCodexConfiguration(() => updateCodexAccountRenewalDate(app.getPath('userData'), accountId, input)))
 
 ipcMain.handle('codex:accounts:activate', async (_event, accountId: string): Promise<CodexAccountRegistryView> =>
-  activateCodexAccount(app.getPath('userData'), accountId))
+  publishCodexConfiguration(() => activateCodexAccount(app.getPath('userData'), accountId)))
 
 ipcMain.handle('codex:accounts:remove', async (_event, accountId: string): Promise<CodexAccountRegistryView> =>
-  removeCodexAccount(app.getPath('userData'), accountId))
+  publishCodexConfiguration(() => removeCodexAccount(app.getPath('userData'), accountId)))
 
 ipcMain.handle('codex:api-service:get', async (): Promise<CodexApiServiceView> => getCodexApiService(app.getPath('userData')))
 
+ipcMain.handle('codex:cockpit:preview', async (_event, sourcePath?: string) => previewCockpitImport(app.getPath('userData'), sourcePath))
+ipcMain.handle('codex:cockpit:import', async (_event, input: CockpitImportInput) => publishCodexConfiguration(() => importCockpitData(app.getPath('userData'), input)))
+ipcMain.handle('codex:api-service:save', async (_event, input: { port: number; model: string }) =>
+  publishCodexConfiguration(() => saveCodexApiServiceSettings(app.getPath('userData'), { port: input.port, model: input.model })))
+ipcMain.handle('codex:api-service:copy-key', async () => {
+  const integration = await getCodexApiServiceIntegrationSettings(app.getPath('userData'))
+  clipboard.writeText(integration.apiKey)
+})
+
 ipcMain.handle('codex:api-service:start', async (_event, input?: Partial<CodexApiServiceSettings>): Promise<CodexApiServiceView> =>
-  startCodexApiService(app.getPath('userData'), input))
+  publishCodexConfiguration(() => startCodexApiService(app.getPath('userData'), input)))
 
-ipcMain.handle('codex:api-service:stop', async (): Promise<CodexApiServiceView> => stopCodexApiService(app.getPath('userData')))
+ipcMain.handle('codex:api-service:stop', async (): Promise<CodexApiServiceView> => publishCodexConfiguration(() => stopCodexApiService(app.getPath('userData'))))
 
-ipcMain.handle('codex:api-service:rotate-key', async (): Promise<CodexApiServiceView> => rotateCodexApiKey(app.getPath('userData')))
+ipcMain.handle('codex:api-service:rotate-key', async (): Promise<CodexApiServiceView> => publishCodexConfiguration(() => rotateCodexApiKey(app.getPath('userData'))))
 
 ipcMain.handle('codex:api-service:health', async (): Promise<{ ok: boolean; message: string }> => {
   const service = await getCodexApiService(app.getPath('userData'))
@@ -7997,259 +8408,40 @@ ipcMain.handle('codex:accounts:login-terminal', async (_event, accountId: string
 ipcMain.handle('codex:runtime:status', async (_event, verify = false): Promise<AiRuntimeStatus> =>
   inspectCodexRuntime(Boolean(verify), await resolveCodexHome(app.getPath('userData'))))
 
-function sendManagedTaskEvent(task: ManagedTask): void {
-  for (const window of BrowserWindow.getAllWindows()) window.webContents.send('managed-tasks:event', task)
-}
-
-function managedTaskTitle(task: ManagedTask): string {
-  return `[${managedTaskStageLabels[task.stage]}] ${task.title.replace(/^\[[^\]]+\]\s*/, '')}`
-}
-
-async function getManagedCodexThreadService(): Promise<CodexAppServerThreadService> {
-  if (managedCodexThreadService) return managedCodexThreadService
-  const codexHome = await resolveCodexHome(app.getPath('userData'))
-  const command = await findLocalAiCommand('codex-cli', { env: { ...process.env, CODEX_HOME: codexHome } })
-  if (!command) throw new Error('未检测到可用的 Codex App Server')
-  managedCodexThreadService = new CodexAppServerThreadService({
-    command,
-    codexHome,
-    onNotification: (notification: CodexAppServerNotification) => {
-      if (!notification.method.startsWith('turn/') && !notification.method.startsWith('thread/')) return
-      void syncManagedCodexThreads().catch(() => undefined)
-    }
-  })
-  return managedCodexThreadService
-}
-
-async function mirrorManagedTaskTitle(task: ManagedTask): Promise<void> {
-  if (!task.codexThreadId) return
-  const codex = await getManagedCodexThreadService()
-  await codex.renameThread(task.codexThreadId, managedTaskTitle(task))
-}
-
-async function advanceManagedTaskExecution(taskId: string): Promise<ManagedTask> {
-  const task = managedTaskService.get(taskId)
-  if (!task) throw new Error('任务不存在')
-  if (task.stage !== 'executing') return task
-  const repository = getRepositoryOrThrow(task.repositoryId)
-  if (task.subtasks.some((item) => item.runStatus === 'running')) return task
-  const nextSubtask = task.subtasks.find((item) => item.runStatus === 'idle' && item.dependencyIds.every((dependencyId) => task.subtasks.find((candidate) => candidate.id === dependencyId)?.runStatus === 'completed'))
-  if (!nextSubtask) {
-    if (task.subtasks.length > 0 && task.subtasks.every((item) => item.runStatus === 'completed')) {
-      const workspace = await getRepositoryWorkspaceStatus(repository.id)
-      const completed = managedTaskService.completeExecution(task.id, workspace.files.length > 0)
-      await mirrorManagedTaskTitle(completed)
-      return completed
-    }
-    return task
-  }
-  const codex = await getManagedCodexThreadService()
-  const thread = await codex.startThread({ cwd: repository.localPath, title: `${task.title} · ${nextSubtask.title}`, sandbox: 'workspace-write' })
-  const started = managedTaskService.startSubtask(task.id, nextSubtask.id, { id: thread.id, title: thread.name, cwd: repository.localPath, status: 'running', updatedAt: thread.updatedAt })
-  await codex.startTurn({
-    threadId: thread.id,
-    cwd: repository.localPath,
-    approvalPolicy: 'never',
-    text: `在分支 ${started.branch} 上执行以下 ForgeDesk 子任务。只处理当前子任务；完成后说明改动、测试和未完成项。\n\n父任务：${started.title}\n子任务：${nextSubtask.title}\n说明：${nextSubtask.description}\n验收标准：${nextSubtask.acceptance}`
-  })
-  await mirrorManagedTaskTitle(started)
-  return started
-}
-
-function managedThreadStatusFromSession(status: CodexSessionSummary['status']): string {
-  if (status === 'aborted') return 'failed'
-  return status
-}
-
-async function syncManagedCodexThreads(): Promise<ManagedTask[]> {
-  const sessionSnapshot = await codexSessionService.list()
-  let appThreads: Awaited<ReturnType<CodexAppServerThreadService['listThreads']>> = []
-  try {
-    appThreads = await (await getManagedCodexThreadService()).listThreads()
-  } catch (error) {
-    // The on-disk Codex session snapshot remains useful even when App Server is
-    // temporarily unavailable. Only fail if neither source can provide data.
-    if (!sessionSnapshot.available) throw error
-  }
-
-  // App Server fills gaps for ForgeDesk-created threads. The local snapshot is
-  // authoritative for native desktop/CLI sessions and overwrites stale status,
-  // title, cwd, and timestamp for the same thread id.
-  const threads = new Map<string, ManagedTaskImportedThread>()
-  for (const thread of appThreads) {
-    threads.set(thread.id, { id: thread.id, title: thread.name, cwd: thread.cwd, status: thread.status, updatedAt: thread.updatedAt })
-  }
-  for (const session of sessionSnapshot.sessions) {
-    threads.set(session.id, {
-      id: session.id,
-      title: session.title,
-      cwd: session.cwd,
-      status: managedThreadStatusFromSession(session.status),
-      updatedAt: session.updatedAt
-    })
-  }
-
-  const repositories = listRepositories()
-  const result = new Map<string, ManagedTask>()
-  for (const imported of threads.values()) {
-    const repository = imported.cwd ? repositories.find((item) => resolve(item.localPath) === resolve(imported.cwd)) : undefined
-    const binding = getDatabase().prepare('SELECT task_id, role FROM managed_task_thread_bindings WHERE codex_thread_id = ?').get(imported.id) as { task_id?: string; role?: string } | undefined
-    const previous = managedTaskService.get(binding?.task_id || '')
-    const task = previous ? managedTaskService.updateBinding(imported) : managedTaskService.importThread(imported, repository?.projectId || '', repository?.id || '')
-    if (!task) continue
-    if (previous?.stage === 'executing' && binding?.role === 'subtask' && ['completed', 'idle'].includes(imported.status) && repository) {
-      result.set(task.id, await advanceManagedTaskExecution(task.id))
-    } else {
-      result.set(task.id, task)
-    }
-  }
-  const tasks = [...result.values()]
-  for (const task of tasks) sendManagedTaskEvent(task)
-  return tasks
-}
-
-ipcMain.handle('managed-tasks:list', async (_event, projectId?: string): Promise<ManagedTask[]> => managedTaskService.list(projectId))
-
-ipcMain.handle('managed-tasks:sync', async (): Promise<ManagedTask[]> => syncManagedCodexThreads())
-
-ipcMain.handle('managed-tasks:cancel', async (_event, taskId: string): Promise<ManagedTask> => {
-  const task = managedTaskService.get(taskId)
-  if (!task) throw new Error('任务不存在')
-  if (['completed', 'completed-no-changes', 'failed', 'cancelled'].includes(task.stage)) return task
-
-  const threadIds = [...new Set([
-    task.codexThreadId,
-    ...task.bindings.map((binding) => binding.codexThreadId),
-    ...task.subtasks.filter((subtask) => subtask.runStatus === 'running').map((subtask) => subtask.codexThreadId)
-  ].filter(Boolean))]
-
-  if (threadIds.length > 0) {
-    try {
-      const codex = await getManagedCodexThreadService()
-      for (const threadId of threadIds) await codex.interruptRunningTurns(threadId)
-    } catch (error) {
-      // Running tasks must not be marked cancelled until Codex confirms the
-      // interrupt request. Idle tasks can still be closed when App Server is
-      // unavailable because they have no live execution to terminate.
-      if (task.runStatus === 'running') throw error
-    }
-  }
-
-  const cancelled = managedTaskService.cancel(task.id)
-  try { await mirrorManagedTaskTitle(cancelled) } catch (error) { console.warn('Failed to mirror cancelled task title', error) }
-  sendManagedTaskEvent(cancelled)
-  return cancelled
-})
-
-ipcMain.handle('managed-tasks:import-legacy', async (_event, legacyTasks: ManagedTaskLegacyImport[]): Promise<ManagedTask[]> => {
-  const repositories = listRepositories()
-  const imported = legacyTasks.map((legacy) => {
-    const repository = legacy.projectId ? repositories.find((item) => item.projectId === legacy.projectId) : undefined
-    return managedTaskService.importLegacy(legacy, repository?.id, repository?.localPath)
-  })
-  for (const task of imported) sendManagedTaskEvent(task)
-  return imported
-})
-
-ipcMain.handle('managed-tasks:create', async (_event, input: Omit<ManagedTaskCreateInput, 'codexThreadId' | 'cwd'>): Promise<ManagedTask> => {
-  const repository = getRepositoryOrThrow(input.repositoryId)
-  if (repository.projectId !== input.projectId) throw new Error('所选仓库不属于该项目')
-  const codex = await getManagedCodexThreadService()
-  const thread = await codex.startThread({ cwd: repository.localPath, title: input.title.trim(), sandbox: 'workspace-write' })
-  const task = managedTaskService.create({ ...input, cwd: repository.localPath, codexThreadId: thread.id })
-  const planning = managedTaskService.beginPlanning(task.id)
-  try {
-    await codex.startTurn({
-      threadId: thread.id,
-      cwd: repository.localPath,
-      text: `请分析并拆分以下 ForgeDesk 任务。只输出可执行的子任务计划、依赖和验收标准，不要修改文件或运行命令。\n\n任务：${task.title}\n${task.description}`,
-      outputSchema: { type: 'object', properties: { subtasks: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' }, acceptance: { type: 'string' }, dependencyIndexes: { type: 'array', items: { type: 'integer' } } }, required: ['title'] } } }, required: ['subtasks'] }
-    })
-    await mirrorManagedTaskTitle(planning)
-    sendManagedTaskEvent(planning)
-    return planning
-  } catch (error) {
-    const failed = managedTaskService.fail(task.id, error instanceof Error ? error.message : String(error))
-    sendManagedTaskEvent(failed)
-    return failed
-  }
-})
-
-ipcMain.handle('managed-tasks:plan', async (_event, input: { taskId: string; subtasks: ManagedTaskPlanItem[] }): Promise<ManagedTask> => {
-  const task = managedTaskService.setPlan(input.taskId, input.subtasks)
-  await mirrorManagedTaskTitle(task)
-  sendManagedTaskEvent(task)
-  return task
-})
-
-ipcMain.handle('managed-tasks:execute', async (_event, input: { taskId: string; baseBranch?: string }): Promise<ManagedTask> => {
-  const task = managedTaskService.get(input.taskId)
-  if (!task) throw new Error('任务不存在')
-  const repository = getRepositoryOrThrow(task.repositoryId)
-  const baseBranch = input.baseBranch?.trim() || repository.defaultBranch || repository.currentBranch
-  if (!baseBranch) throw new Error('请先选择任务基线分支')
-  const slug = task.title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'task'
-  const branch = `codex/${task.id.replace('managed-task-', '').slice(0, 8)}-${slug}`
-  const baselineSha = await runGitInPathStrict(repository.localPath, ['rev-parse', baseBranch])
-  let next = managedTaskService.beginBranch(task.id, { branch, baseBranch, baselineSha })
-  sendManagedTaskEvent(next)
-  try {
-    await switchRepositoryBranch(repository.id, { branchName: branch, create: true, startPoint: baseBranch })
-    next = managedTaskService.startExecution(task.id)
-    next = await advanceManagedTaskExecution(task.id)
-    sendManagedTaskEvent(next)
-    return next
-  } catch (error) {
-    next = managedTaskService.fail(task.id, error instanceof Error ? error.message : String(error))
-    sendManagedTaskEvent(next)
-    return next
-  }
-})
-
-ipcMain.handle('managed-tasks:review:approve', async (_event, taskId: string): Promise<ManagedTask> => {
-  const task = managedTaskService.approveReview(taskId); await mirrorManagedTaskTitle(task); sendManagedTaskEvent(task); return task
-})
-
-ipcMain.handle('managed-tasks:commit', async (_event, input: { taskId: string; message?: string }): Promise<ManagedTask> => {
-  const task = managedTaskService.get(input.taskId); if (!task) throw new Error('任务不存在')
-  const repository = getRepositoryOrThrow(task.repositoryId)
-  const workspace = await getRepositoryWorkspaceStatus(repository.id)
-  if (workspace.files.length > 0) {
-    const message = input.message?.trim(); if (!message) throw new Error('检测到未提交变更，请填写提交信息')
-    const committed = await commitRepositoryChanges(repository.id, { message })
-    if (!committed.ok) throw new Error(committed.stderr || '提交失败')
-  }
-  const sha = await runGitInPathStrict(repository.localPath, ['rev-parse', 'HEAD'])
-  const next = managedTaskService.recordCommit(task.id, sha); await mirrorManagedTaskTitle(next); sendManagedTaskEvent(next); return next
-})
-
-ipcMain.handle('managed-tasks:publish', async (_event, input: { taskId: string; targetBranch: 'develop' | 'preview' }): Promise<ManagedTask> => {
-  const task = managedTaskService.get(input.taskId); if (!task) throw new Error('任务不存在')
-  const repository = getRepositoryOrThrow(task.repositoryId)
-  let next = managedTaskService.beginMerge(task.id, input.targetBranch); sendManagedTaskEvent(next)
-  try {
-    await switchRepositoryBranch(repository.id, { branchName: input.targetBranch })
-    const analysis = await analyzeRepositoryMerge(repository.id, { source: task.branch, target: input.targetBranch })
-    if (!analysis.ok) throw new Error(analysis.issues.join('；') || '合并预检失败')
-    const merged = await runRepositoryWriteOperation(repository.id, buildGitMergeArgs({ source: task.branch }))
-    if (!merged.ok) throw new Error(merged.stderr || '合并失败')
-    next = managedTaskService.merged(task.id, merged.stdout)
-    next = managedTaskService.beginPush(task.id); sendManagedTaskEvent(next)
-    const pushed = await pushRepositoryChanges(repository.id, { branch: input.targetBranch })
-    if (!pushed.ok) throw new Error(pushed.stderr || '推送失败')
-    next = managedTaskService.completePublish(task.id, pushed.stdout); await mirrorManagedTaskTitle(next); sendManagedTaskEvent(next); return next
-  } catch (error) {
-    next = managedTaskService.fail(task.id, error instanceof Error ? error.message : String(error)); sendManagedTaskEvent(next); return next
-  }
-})
+const taskWorkspace = registerTaskWorkspace(getDatabase, () =>
+  listProjects().map(({ id, name, archivedAt }) => ({ id, name, archivedAt })))
 
 ipcMain.handle('codex:activity:snapshot', async (): Promise<CodexActivitySnapshot> => codexActivityService.snapshot())
 
 ipcMain.handle('codex:sessions:list', async (): Promise<CodexSessionsSnapshot> => codexSessionService.list())
 
+ipcMain.handle('codex:models:list', async () => {
+  const codexHome = await resolveCodexHome(app.getPath('userData'))
+  const command = await findLocalAiCommand('codex-cli', { env: { ...process.env, CODEX_HOME: codexHome } })
+  return readCodexAppServerModels({ command, codexHome })
+})
+
 ipcMain.handle('codex:sessions:get', async (_event, sessionId: string): Promise<CodexSessionDetail> => codexSessionService.get(sessionId))
 
 ipcMain.handle('codex:sessions:pin', async (_event, sessionId: string): Promise<CodexSessionSummary> => codexSessionService.togglePin(sessionId))
+
+ipcMain.handle('codex:sessions:archive', async (_event, input: CodexSessionBatchActionInput): Promise<CodexSessionBatchActionResult> => {
+  const result = await codexSessionService.archive(input)
+  void refreshCodexProjectMonitor()
+  return result
+})
+
+ipcMain.handle('codex:sessions:unarchive', async (_event, input: CodexSessionBatchActionInput): Promise<CodexSessionBatchActionResult> => {
+  const result = await codexSessionService.unarchive(input)
+  void refreshCodexProjectMonitor()
+  return result
+})
+
+ipcMain.handle('codex:sessions:delete', async (_event, input: CodexSessionBatchActionInput): Promise<CodexSessionBatchActionResult> => {
+  const result = await codexSessionService.delete(input)
+  void refreshCodexProjectMonitor()
+  return result
+})
 
 ipcMain.handle('codex:sessions:send', async (_event, input: CodexSessionMessageInput): Promise<CodexSessionDetail> => codexSessionService.sendMessage(input))
 
@@ -8836,6 +9028,15 @@ ipcMain.handle('external:open-url', async (_event, url: string): Promise<void> =
   await shell.openExternal(parsed.toString())
 })
 
+ipcMain.handle('project:window:open', (_event, projectId: string): void => {
+  const normalizedProjectId = String(projectId ?? '').trim()
+  if (!normalizedProjectId) {
+    throw new Error('缺少项目 ID')
+  }
+
+  createWindow(true, normalizedProjectId)
+})
+
 function startStorageGovernanceScheduler(): void {
   if (storageGovernanceTimer) return
   const check = async (): Promise<void> => {
@@ -8881,6 +9082,7 @@ app.whenReady().then(async () => {
   const openedAsHidden = app.isPackaged && app.getLoginItemSettings().wasOpenedAsHidden
   createWindow(!openedAsHidden)
   void refreshCodexProjectMonitor(false).catch((error) => console.warn('Initial Codex project monitor check skipped', error))
+  startAiMonitorScheduler()
   startServiceMonitorScheduler()
   resourceMonitorService.start()
   startStorageGovernanceScheduler()
@@ -8910,12 +9112,10 @@ app.on('before-quit', (event) => {
 })
 
 app.on('will-quit', () => {
+  if (database) getRailwayOAuthManager(database).cancelLogin()
   releaseSingleProcessFileLock?.()
-  void menuBarManagerService?.shutdown().catch((error) => console.warn('Failed to stop menu bar helper', error))
   resourceMonitorService.stop()
   if (storageGovernanceTimer) clearInterval(storageGovernanceTimer)
-  void stopCodexApiService(app.getPath('userData'), false).catch((error) => console.warn('Failed to stop Codex API service', error))
-  runResourceRetention(getDatabase())
 })
 
 app.on('window-all-closed', () => {

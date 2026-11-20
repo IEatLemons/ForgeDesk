@@ -22,12 +22,21 @@ export type GitCommitInput = {
   tagName?: string
 }
 
-export type GitPushInput = {
+type GitPushRemoteInput = {
   remote?: string
   remotes?: string[]
-  branch: string
-  tagNames?: string[]
 }
+
+export type GitPushInput = GitPushRemoteInput & ({
+  mode?: 'branch'
+  branch: string
+  targetBranch?: string
+  tagNames?: string[]
+} | {
+  mode: 'all-local-refs'
+})
+
+export type GitPushOperationKind = 'branch' | 'all-local-branches' | 'all-local-tags'
 
 export type GitTagPushInput = {
   remoteName: string
@@ -83,6 +92,16 @@ function assertSafeRef(value: string, label: string): string {
   }
 
   return trimmed
+}
+
+function assertSafeBranchName(value: string, label: string): string {
+  const branch = assertSafeRef(value, label)
+
+  if (branch.includes(':') || branch.startsWith('refs/')) {
+    throw new Error(`不支持的${label}：${value}`)
+  }
+
+  return branch
 }
 
 function assertRemoteName(value: string): string {
@@ -146,16 +165,38 @@ export function buildGitPushArgs(input: GitPushInput): string[] {
 }
 
 export function buildGitPushOperationArgs(input: GitPushInput): string[][] {
-  const branch = assertSafeRef(input.branch, '分支')
   const remoteNames = input.remotes?.length ? input.remotes : input.remote ? [input.remote] : []
   const uniqueRemoteNames = Array.from(new Set(remoteNames.map(assertRemoteName)))
-  const tagRefs = Array.from(new Set((input.tagNames ?? []).map((tagName) => `refs/tags/${assertSafeRef(tagName, '版本 Tag')}`)))
 
   if (uniqueRemoteNames.length === 0) {
     throw new Error('请选择要推送的远端')
   }
 
-  return uniqueRemoteNames.map((remote) => ['push', remote, branch, ...tagRefs])
+  if (input.mode === 'all-local-refs') {
+    return uniqueRemoteNames.flatMap((remote) => [
+      ['push', remote, '--all'],
+      ['push', remote, '--tags']
+    ])
+  }
+
+  const branch = assertSafeRef(input.branch, '分支')
+  const targetBranch = input.targetBranch?.trim() ? assertSafeBranchName(input.targetBranch, '目标分支') : branch
+  const tagRefs = Array.from(new Set((input.tagNames ?? []).map((tagName) => `refs/tags/${assertSafeRef(tagName, '版本 Tag')}`)))
+  const branchRef = targetBranch === branch ? branch : `${branch}:refs/heads/${targetBranch}`
+
+  return uniqueRemoteNames.map((remote) => ['push', remote, branchRef, ...tagRefs])
+}
+
+export function describeGitPushOperation(args: string[]): GitPushOperationKind {
+  if (args[2] === '--all') {
+    return 'all-local-branches'
+  }
+
+  if (args[2] === '--tags') {
+    return 'all-local-tags'
+  }
+
+  return 'branch'
 }
 
 export function buildGitPushTagArgs(input: GitTagPushInput): string[] {
@@ -174,6 +215,12 @@ export function buildGitPushTagsArgs(input: { remoteName: string; tagNames: stri
 
 export function buildGitFetchRemoteArgs(remoteName: string): string[] {
   return ['fetch', assertRemoteName(remoteName), '--prune', '--tags']
+}
+
+export function buildGitPullArgs(input: { remote: string; branch: string }): string[] {
+  const remote=assertRemoteName(input.remote),branch=assertSafeBranchName(input.branch,'拉取分支')
+  if(remote.startsWith('-')||branch.startsWith('-')||branch.includes('..')||branch.endsWith('/'))throw new Error('不支持的拉取目标')
+  return ['pull','--ff-only','--',remote,branch]
 }
 
 export function buildGitPushTargetRemoteRefArgs(remote: string, branch: string): string[] {

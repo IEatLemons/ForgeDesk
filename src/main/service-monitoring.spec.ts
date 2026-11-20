@@ -117,6 +117,21 @@ function createDatabase(): TestDatabase {
         }
       }
 
+      if (sql.includes('SET project_id = ? WHERE id = ?')) {
+        const records = sql.includes('global_service_connections') ? serviceConnections : projectServices
+        return { all: () => [], get: () => undefined, run: (projectId, id) => {
+          const record = records.find(item => item.id === id)
+          if (record) record.project_id = projectId
+        } }
+      }
+
+      if (sql.includes('SET auth_method = ?')) {
+        return { all: () => [], get: () => undefined, run: (authMethod, id) => {
+          const connection = serviceConnections.find((item) => item.id === id)
+          if (connection) connection.auth_method = authMethod
+        } }
+      }
+
       if (sql.includes('UPDATE global_service_connections')) {
         return {
           all: () => [],
@@ -183,9 +198,9 @@ function createDatabase(): TestDatabase {
         }
       }
 
-      if (sql.includes("SELECT services.*, '' AS bound_project_id")) {
+      if (sql.includes("SELECT services.*, services.project_id AS bound_project_id")) {
         return {
-          all: () => projectServices.map((service) => ({ ...service, bound_project_id: '', bound_repository_id: service.repository_id })),
+          all: () => projectServices.map((service) => ({ ...service, bound_project_id: service.project_id ?? '', bound_repository_id: service.repository_id })),
           get: () => undefined,
           run: () => undefined
         }
@@ -1156,22 +1171,22 @@ describe('service monitoring storage', () => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { query: string; variables: Record<string, unknown> }
       requests.push(body.query)
 
+      if (body.query.includes('buildLogs(')) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({ data: { buildLogs: [{ timestamp: '2026-06-23T00:00:00.000Z', severity: 'info', message: 'build ready' }] } }),
+          text: async () => '{}'
+        } as Response
+      }
+
       if (body.query.includes('deploymentLogs(')) {
         return {
           ok: true,
           status: 200,
           statusText: 'OK',
-          json: async () => ({ data: { deploymentLogs: [{ timestamp: '2026-06-23T00:00:00.000Z', severity: 'info', message: 'build ready' }] } }),
-          text: async () => '{}'
-        } as Response
-      }
-
-      if (body.query.includes('environmentLogs(')) {
-        return {
-          ok: true,
-          status: 200,
-          statusText: 'OK',
-          json: async () => ({ data: { environmentLogs: [{ timestamp: '2026-06-23T00:01:00.000Z', severity: 'info', message: 'runtime ready' }] } }),
+          json: async () => ({ data: { deploymentLogs: [{ timestamp: '2026-06-23T00:01:00.000Z', severity: 'info', message: 'runtime ready' }] } }),
           text: async () => '{}'
         } as Response
       }

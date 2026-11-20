@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import {
   applyBranchColorsToGraphRows,
   buildBranchGroups,
+  countBranchGroupItems,
   createWorkingTreeCommit,
   createGraphRows,
   defaultGitLogRefreshPreferences,
@@ -12,18 +13,25 @@ import {
   getCommitAuthorFilterValue,
   getGraphCellBottomLaneIndexes,
   getGitGraphColumnWidth,
+  getGitGraphLayout,
+  gitGraphLaneWidth,
   getWorkspaceFileChangeStatus,
   isWorkingTreeCommit,
   currentBranchRefColor,
   getRefColor,
   getRepositoryDefaultPushTarget,
+  findCommitIndexByHash,
+  filterBranchGroups,
   getNextVisibleCommitCount,
+  gitLogScrollPrefetchCommitCount,
+  gitLogWindowSize,
   mergeGitLogCommitWindow,
   getRefCopyText,
   getRefTone,
   groupCommitRefs,
   normalizeGitLogRefreshPreferences,
   prependWorkingTreeCommit,
+  shouldPrefetchGitLogWindow,
   workingTreeCommitHash
 } from './git-log-view.js'
 
@@ -75,6 +83,7 @@ describe('git log view helpers', () => {
     assert.deepEqual(rows[0].graphParentEdges, [{ fromLaneIndex: 0, toLaneIndex: 0 }])
     assert.deepEqual(rows[1].graphTopLaneIndexes, [0])
     assert.equal(rows[1].graphTopLaneIndexes.includes(1), false)
+    assert.deepEqual(rows[0].graphHiddenParentHashes, ['filtered-out-parent'])
   })
 
   it('does not shift passing lanes left when an earlier lane closes', () => {
@@ -93,7 +102,7 @@ describe('git log view helpers', () => {
     assert.deepEqual(rows[3].graphTopLaneIndexes, [1, 2])
   })
 
-  it('reserves an independent graph column wide enough for branches and label spacing', () => {
+  it('keeps a single lane compact and grows the graph column only for additional lanes', () => {
     const compactRows = createGraphRows([{ hash: 'root', parentHashes: [] }])
     const wideRows = createGraphRows([
       { hash: 'merge', parentHashes: ['main-parent', 'feature-parent', 'passing-parent', 'release-parent', 'hotfix-parent', 'qa-parent', 'ios-parent', 'android-parent'] },
@@ -108,10 +117,54 @@ describe('git log view helpers', () => {
       { hash: 'root', parentHashes: [] }
     ])
 
-    assert.equal(getGitGraphColumnWidth(compactRows), 152)
+    assert.equal(getGitGraphColumnWidth(compactRows), 160)
+    assert.equal(getGitGraphColumnWidth([]), 160)
+    assert.equal(getGitGraphLayout(compactRows).laneOffset, 80)
     assert.ok(getGitGraphColumnWidth(wideRows) > getGitGraphColumnWidth(compactRows))
+    const layout = getGitGraphLayout(wideRows)
+    assert.equal(layout.columnWidth, 224)
+    assert.ok(layout.laneWidth >= 24 && layout.laneWidth <= 40)
+    assert.ok(layout.laneOffset + 7 * layout.laneWidth + 5 < layout.columnWidth)
   })
 
+  it('centers all rows against the same lanes when a side branch closes', () => {
+    const rows = createGraphRows([
+      { hash: 'merge', parentHashes: ['main', 'feature'] },
+      { hash: 'main', parentHashes: ['root'] },
+      { hash: 'feature', parentHashes: ['root'] },
+      { hash: 'root', parentHashes: [] }
+    ])
+    const layout = getGitGraphLayout(rows)
+    assert.equal(layout.columnWidth, 160)
+    assert.equal(layout.laneOffset + rows[2].graphLaneIndex * layout.laneWidth, 100)
+    assert.equal(layout.laneOffset + rows[3].graphLaneIndex * layout.laneWidth, 60)
+  })
+
+  it('includes passing and parent-edge lanes in the column width without clipping', () => {
+    const rows = createGraphRows([{ hash: 'root', parentHashes: [] }])
+    const row = { ...rows[0], graphTopLaneIndexes: [11], graphParentEdges: [{ fromLaneIndex: 11, toLaneIndex: 12 }] }
+    const layout = getGitGraphLayout([row])
+    assert.equal(layout.columnWidth, 13 * gitGraphLaneWidth + 32)
+    assert.ok(layout.laneOffset + 12 * layout.laneWidth + 5 < layout.columnWidth)
+  })
+
+  it('keeps every lane visible at manual widths and expands above 640 for large graphs', () => {
+    const base = createGraphRows([{ hash: 'x', parentHashes: [] }])[0]
+    const rows = [{ ...base, graphTopLaneIndexes: [35] }]
+    const layout = getGitGraphLayout(rows, { preferredWidth: 160 })
+    assert.ok(layout.minimumWidth > 640)
+    assert.equal(layout.columnWidth, layout.minimumWidth)
+    assert.ok(layout.laneOffset + 35 * layout.laneWidth + 8 < layout.columnWidth)
+    const small = getGitGraphLayout([base], { minimumWidth: layout.columnWidth })
+    assert.equal(small.columnWidth, layout.columnWidth)
+    assert.equal(getGitGraphLayout([base], { preferredWidth: 9999 }).columnWidth, 640)
+  })
+  it('distinguishes real merges and range boundaries from commit subject text', () => {
+    const rows = createGraphRows([{ hash: 'linear', parentHashes: ['outside'], message: 'merge: a squash subject' }])
+    assert.equal(rows[0].parentHashes.length, 1)
+    assert.deepEqual(rows[0].graphHiddenParentHashes, ['outside'])
+    assert.equal(rows[0].graphParentEdges.length, 0)
+  })
   it('groups local and remote branches for the drawer and marks active/current branches', () => {
     const groups = buildBranchGroups({
       branches: ['main', 'feature/source-tree-log'],
@@ -128,6 +181,28 @@ describe('git log view helpers', () => {
     assert.equal(groups[0].items[0].isCurrent, true)
     assert.equal(groups[1].items[0].name, 'origin/main')
     assert.equal(groups[1].items[0].isActive, true)
+  })
+
+  it('filters branches case-insensitively without mutating the source groups', () => {
+    const groups = buildBranchGroups({
+      branches: ['main', 'feature/Payment-Flow'],
+      remoteBranches: ['origin/main'],
+      currentBranch: 'main',
+      activeBranch: ''
+    })
+
+    const filtered = filterBranchGroups(groups, 'PAYMENT')
+
+    assert.deepEqual(filtered[0]?.items.map((item) => item.name), ['feature/Payment-Flow'])
+    assert.deepEqual(filtered[1]?.items, [])
+    assert.equal(countBranchGroupItems(filtered), 1)
+    assert.equal(groups[0]?.items.length, 2)
+  })
+
+  it('finds a branch tip inside a loaded commit window', () => {
+    assert.equal(findCommitIndexByHash([{ hash: 'abc123' }, { hash: 'DEF456' }], 'def456'), 1)
+    assert.equal(findCommitIndexByHash([{ hash: 'abc123' }], 'missing'), -1)
+    assert.equal(findCommitIndexByHash([{ hash: 'abc123' }], ''), -1)
   })
 
   it('uses SourceTree-like tones for refs', () => {
@@ -179,6 +254,8 @@ describe('git log view helpers', () => {
     assert.equal(getRefColor('origin/main', branchTags), '#f5222d')
     assert.equal(getRefColor('company/main', branchTags), '#f5222d')
     assert.equal(getRefColor('origin/develop', branchTags), '#1d39c4')
+    assert.equal(getRefColor('refs/remotes/origin/develop', branchTags, '', ['origin']), '#1d39c4')
+    assert.equal(getRefColor('refs/heads/main', branchTags, '', ['origin']), '#f5222d')
     assert.equal(getRefColor('tag: v1.2.2', branchTags), 'gold')
     assert.equal(getRefColor('origin/feature/card-form', branchTags), 'cyan')
   })
@@ -360,6 +437,37 @@ describe('git log view helpers', () => {
       intervalSeconds: 45,
       maxLoadedCommits: gitLogMaxLoadedCommitBounds.maxCommits
     })
+  })
+
+  it('prefetches the bounded window before either edge is reached', () => {
+    assert.equal(shouldPrefetchGitLogWindow({
+      direction: 'older',
+      visibleStartIndex: 40,
+      visibleEndIndex: 79,
+      windowLength: gitLogWindowSize,
+      threshold: gitLogScrollPrefetchCommitCount
+    }), true)
+    assert.equal(shouldPrefetchGitLogWindow({
+      direction: 'older',
+      visibleStartIndex: 0,
+      visibleEndIndex: 70,
+      windowLength: gitLogWindowSize,
+      threshold: gitLogScrollPrefetchCommitCount
+    }), false)
+    assert.equal(shouldPrefetchGitLogWindow({
+      direction: 'newer',
+      visibleStartIndex: 20,
+      visibleEndIndex: 59,
+      windowLength: gitLogWindowSize,
+      threshold: gitLogScrollPrefetchCommitCount
+    }), true)
+    assert.equal(shouldPrefetchGitLogWindow({
+      direction: 'newer',
+      visibleStartIndex: 21,
+      visibleEndIndex: 60,
+      windowLength: gitLogWindowSize,
+      threshold: gitLogScrollPrefetchCommitCount
+    }), false)
   })
 
   it('slides a bounded log window in both history directions', () => {

@@ -243,7 +243,7 @@ type TerminalRemoteHostInput = {
   notes?: string
 }
 
-type RsaPrivateKeySize = 2048 | 4096
+type RsaPrivateKeySize = 2048 | 3072 | 4096
 
 type RsaPrivateKeyRecord = {
   id: string
@@ -253,6 +253,7 @@ type RsaPrivateKeyRecord = {
   privateKeyPem: string
   publicKeyPem: string
   fingerprint: string
+  fingerprintHex: string
   createdAt: string
   updatedAt: string
 }
@@ -539,10 +540,12 @@ type QuickBuildTaskStatus = 'running' | 'succeeded' | 'failed' | 'cancelled'
 
 type QuickBuildStartInput = {
   cwd?: string
+  force?: boolean
 }
 
 type QuickBuildRestartInput = {
   cwd?: string
+  taskId?: string
 }
 
 type QuickBuildRestartResult = {
@@ -550,25 +553,7 @@ type QuickBuildRestartResult = {
   restarted: boolean
 }
 
-type QuickBuildTask = {
-  id: string
-  command: string
-  cwd: string
-  status: QuickBuildTaskStatus
-  phase: string
-  hint: string
-  lastOutputAt: string
-  processPid?: number
-  startedAt: string
-  updatedAt: string
-  finishedAt?: string
-  log: string
-  stdout: string
-  stderr: string
-  exitCode: number | null
-  signal?: string
-  error?: string
-}
+type QuickBuildTask = import('../../shared/quick-build').QuickBuildTask
 
 type GitAddInput = {
   mode: 'all' | 'paths'
@@ -581,12 +566,19 @@ type GitCommitInput = {
   tagName?: string
 }
 
-type GitPushInput = {
+type GitPushRemoteInput = {
   remote?: string
   remotes?: string[]
-  branch: string
-  tagNames?: string[]
 }
+
+type GitPushInput = GitPushRemoteInput & ({
+  mode?: 'branch'
+  branch: string
+  targetBranch?: string
+  tagNames?: string[]
+} | {
+  mode: 'all-local-refs'
+})
 
 type GitMergeInput = {
   source: string
@@ -661,6 +653,7 @@ type RepositoryReleaseTagRecommendation = {
   suggestedVersion: string
   suggestedTagName: string
   historicalTags: ReleaseTagHistoryEntry[]
+  localTagCount: number
 }
 
 type RepositoryReleaseSuggestion = {
@@ -793,6 +786,7 @@ type GitConflictFile = {
 type GitWorkspaceStatus = {
   repositoryId: string
   branch: string
+  headHash?: string
   files: GitStatusFile[]
   conflicts: GitConflictFile[]
   pushTargets: GitPushTarget[]
@@ -806,10 +800,29 @@ type GitOperationResult = {
   stderr: string
 }
 
+type GitBranchPruneResult = {
+  ok: boolean
+  repository: RepositoryRecord
+  status: GitWorkspaceStatus
+  mainBranch: string
+  deletedLocalBranches: string[]
+  deletedRemoteBranches: Array<{ remote: string; branch: string }>
+  pushedBranches: Array<{ remote: string; branch: string }>
+  stdout: string
+  stderr: string
+}
+
 type GitPushTaskResult = {
   ok: boolean
   branch: string
   pushTargets: GitPushTarget[]
+  operationResults: Array<{
+    remote: string
+    kind: 'branch' | 'all-local-branches' | 'all-local-tags'
+    ok: boolean
+    stdout: string
+    stderr: string
+  }>
   stdout: string
   stderr: string
 }
@@ -922,11 +935,13 @@ type ManualCommitTestStatus = 'passed' | 'failed'
 
 type CommitLifecycleStatus = 'pending-test' | 'testing' | 'test-passed' | 'test-failed' | 'online'
 
-type CommitLifecycleSource = 'pending-test' | 'testing-branch' | 'manual-test-result' | 'main'
+type CommitLifecycleSource = 'pending-test' | 'testing-remote-branch' | 'manual-test-result' | 'production-remote'
 
 type ProjectCommitStatusConfig = {
   projectId: string
   testBranchName: string
+  testRemoteName: string
+  productionRemoteName: string
 }
 
 type RepositoryCommitTestStatus = {
@@ -1039,6 +1054,8 @@ type ServiceConnectionRecord = {
   name: string
   token: string
   tokenConfigured: boolean
+  authMethod?: 'token' | 'oauth'
+  oauth?: import('../../shared/railway-oauth').RailwayOAuthSummary
   teamId: string
   workspaceId: string
   railwayTokenType: RailwayTokenType
@@ -1055,6 +1072,7 @@ type ServiceConnectionInput = {
   teamId?: string
   workspaceId?: string
   railwayTokenType?: RailwayTokenType
+  authMethod?: 'token' | 'oauth'
 }
 
 type ProjectServiceEnvironmentRecord = {
@@ -1131,6 +1149,7 @@ type ProjectServiceInput = {
 }
 
 type ServiceExternalProjectAliasInput = {
+  projectId?: string
   provider: ServiceProviderType
   externalProjectId: string
   alias?: string
@@ -1406,6 +1425,7 @@ type DockerEventSummary = {
 
 type ProjectRecord = {
   id: string
+  archivedAt?: string | null
   name: string
   description: string
   status: 'ready' | 'needs-setup' | 'warning'
@@ -1777,6 +1797,7 @@ type CodexManagedAccount = CodexAccountInfo & {
   createdAt: string
   lastUsedAt: string
   subscriptionRenewsAt: string
+  cockpit?: import('../../shared/cockpit-import').CockpitAccountMetadata
 }
 
 type CodexAccountRegistryView = {
@@ -1885,15 +1906,6 @@ type CodexTaskEvent = {
   task: CodexTaskRecord
 }
 
-type ManagedTaskStage = 'created' | 'planning' | 'ready' | 'branching' | 'executing' | 'codex-complete' | 'completed-no-changes' | 'awaiting-review' | 'awaiting-commit' | 'awaiting-target' | 'merging' | 'merged' | 'pushing' | 'completed' | 'failed' | 'cancelled' | 'needs-attention' | 'unassigned'
-type ManagedTaskSubtask = { id: string; taskId: string; title: string; description: string; acceptance: string; dependencyIds: string[]; order: number; codexThreadId: string; stage: ManagedTaskStage; runStatus: 'idle' | 'running' | 'completed' | 'failed' | 'cancelled'; createdAt: string; updatedAt: string }
-type ManagedTaskEvent = { id: string; taskId: string; stage: ManagedTaskStage; message: string; detail: string; createdAt: string }
-type ManagedTask = { id: string; title: string; description: string; source: 'forgedesk' | 'codex-import' | 'legacy'; projectId: string; repositoryId: string; cwd: string; codexThreadId: string; stage: ManagedTaskStage; runStatus: 'idle' | 'running' | 'completed' | 'failed' | 'cancelled'; branch: string; baseBranch: string; baselineSha: string; targetBranch: string; commitSha: string; hasChanges: boolean; autoExecute: boolean; createdAt: string; updatedAt: string; finishedAt: string; subtasks: ManagedTaskSubtask[]; events: ManagedTaskEvent[]; bindings: CodexThreadBinding[] }
-type CodexThreadBinding = { taskId: string; codexThreadId: string; role: 'parent' | 'subtask' | 'imported'; title: string; cwd: string; nativeStatus: string; updatedAt: string }
-type ManagedTaskCreateInput = { title: string; description?: string; projectId: string; repositoryId: string; autoExecute?: boolean }
-type ManagedTaskPlanItem = { title: string; description?: string; acceptance?: string; dependencyIndexes?: number[] }
-type LegacyManagedTaskImport = { id: string; title: string; notes?: string; status: 'todo' | 'doing' | 'done'; projectId?: string | null; createdAt?: string; updatedAt?: string; completedAt?: string | null; subtasks?: Array<{ id?: string; title: string; done?: boolean; createdAt?: string; completedAt?: string | null }> }
-
 type CodexActivitySnapshot = {
   available: boolean
   running: number
@@ -1955,6 +1967,24 @@ type CodexSessionSummary = {
 
 type CodexSessionDetail = CodexSessionSummary & {
   items: CodexConversationItem[]
+}
+
+type CodexSessionBatchAction = 'archive' | 'unarchive' | 'delete'
+
+type CodexSessionBatchActionInput = {
+  sessionIds: string[]
+}
+
+type CodexSessionBatchActionFailure = {
+  sessionId: string
+  error: string
+}
+
+type CodexSessionBatchActionResult = {
+  action: CodexSessionBatchAction
+  succeededIds: string[]
+  failures: CodexSessionBatchActionFailure[]
+  snapshot: CodexSessionsSnapshot
 }
 
 type CodexProjectRecord = {
@@ -2019,7 +2049,8 @@ type CodexTaskMonitorSummary = {
 
 type CodexUncommittedAlert = {
   id: string
-  sourceType: 'session' | 'task'
+  providerId?: 'codex' | 'cursor'
+  sourceType: 'session' | 'task' | 'cursor-agent'
   sourceId: string
   completionMarker: string
   codexKey: string
@@ -2038,6 +2069,7 @@ type CodexUncommittedAlert = {
 }
 
 type CodexProjectMonitorItem = {
+  providerId?: 'codex' | 'cursor'
   key: string
   cwd: string
   forgeProjectId: string | null
@@ -2073,6 +2105,19 @@ type CodexProjectMonitorSnapshot = {
   completed: number
   failed: number
   sessions: CodexSessionSummary[]
+  cursor?: {
+    available: boolean
+    checkedAt: string
+    error: string
+    source: string
+    projects: CodexProjectMonitorItem[]
+    alerts: CodexUncommittedAlert[]
+    running: number
+    uncommitted: number
+    unlinked: number
+    completed: number
+    failed: number
+  }
 }
 
 type CodexSessionEventType = 'item' | 'running' | 'updated' | 'completed' | 'failed' | 'cancelled'
@@ -2827,8 +2872,10 @@ type MarketDataSnapshot = {
 }
 
 interface Window {
-  forgeDesk: {
+  forgeDesk: import('../../shared/project-directory').ProjectDirectoryApi & { onTaskFocus: (listener: (id: string) => void) => () => void } & import('../../shared/task-workspace').TaskWorkspaceApi & import('../../shared/project-operations').ProjectOperationsApi & {
     listProjects: () => Promise<WorkspaceSnapshot>
+    setProjectArchived: (input: { id: string; archived: boolean }) => Promise<WorkspaceSnapshot>
+    onWorkspaceUpdated: (listener:(snapshot:WorkspaceSnapshot)=>void)=>()=>void
     createProject: (input: { name: string; workspacePath: string; repositories: ScannedRepository[] }) => Promise<WorkspaceSnapshot>
     createEmptyProject: (input: { name: string; parentPath: string }) => Promise<WorkspaceSnapshot>
     createProjectFromRemote: (input: { name: string; remoteUrl: string; parentPath: string }) => Promise<WorkspaceSnapshot>
@@ -2848,9 +2895,10 @@ interface Window {
     deleteAiProjectResourceLink: (input: { providerId: string; resourcePath: string }) => Promise<void>
     deleteProject: (projectId: string) => Promise<WorkspaceSnapshot>
     rescanProjectRepositories: (projectId: string) => Promise<WorkspaceSnapshot>
+    removeUnavailableRepositoryRecord: (repositoryId: string) => Promise<WorkspaceSnapshot>
     initializeProjectRepository: (projectId: string) => Promise<WorkspaceSnapshot>
     listRepositories: (projectId?: string) => Promise<RepositoryRecord[]>
-    getRepositoryDetail: (repositoryId: string) => Promise<RepositoryRecord>
+    getRepositoryDetail: (repositoryId: string, refresh?: boolean) => Promise<RepositoryRecord>
     listRepositoryCommits: (repositoryId: string, options?: { startDate?: string; endDate?: string; branchName?: string; offset?: number; limit?: number }) => Promise<GitCommitRecord[]>
     getRepositoryCommitGraph: (repositoryId: string, options?: { startDate?: string; endDate?: string; branchName?: string; offset?: number; limit?: number }) => Promise<GitCommitRecord[]>
     getProjectCommitStatusConfig: (projectId: string) => Promise<ProjectCommitStatusConfig>
@@ -2860,12 +2908,15 @@ interface Window {
     getRepositoryTagSyncStatus: (repositoryId: string) => Promise<RepositoryTagSyncSnapshot>
     pushRepositoryTag: (repositoryId: string, input: GitTagPushInput) => Promise<RepositoryTagSyncSnapshot>
     pushRepositoryMissingTags: (repositoryId: string, input?: { tagName?: string }) => Promise<RepositoryTagPushBatchResult>
+    refreshRepositoryRemotes: (repositoryId: string) => Promise<RepositoryRecord>
     saveRepositoryRemote: (input: RepositoryRemoteInput) => Promise<RepositoryRecord>
     deleteRepositoryRemote: (repositoryId: string, remoteName: string) => Promise<RepositoryRecord>
     fetchRepositoryRemote: (repositoryId: string, remoteName?: string, operationId?: string) => Promise<RepositoryRecord>
+    pruneRepositoryBranches: (repositoryId: string, operationId?: string) => Promise<GitBranchPruneResult>
     switchRepositoryBranch: (repositoryId: string, input: GitBranchSwitchInput) => Promise<RepositoryRecord>
     runRepositoryGitCommand: (input: GitCommandRequest) => Promise<GitCommandResult>
     getRepositoryWorkspaceStatus: (repositoryId: string) => Promise<GitWorkspaceStatus>
+    gitPull: (repositoryId:string,input:{remote:string;branch:string},operationId?:string)=>Promise<GitOperationResult>
     gitAdd: (repositoryId: string, input: GitAddInput) => Promise<GitOperationResult>
     gitCommit: (repositoryId: string, input: GitCommitInput) => Promise<GitOperationResult>
     gitPush: (repositoryId: string, input: GitPushInput, operationId?: string) => Promise<GitOperationResult>
@@ -2919,6 +2970,7 @@ interface Window {
     deleteProjectPlaneBinding: (projectId: string) => Promise<void>
     getPlaneProjectContent: (projectId: string) => Promise<PlaneProjectContent>
     openPlane: (projectId?: string) => Promise<void>
+    openProjectWindow: (projectId: string) => Promise<void>
     getProjectCloudflareSettings: (projectId: string) => Promise<ProjectCloudflareSettings | null>
     saveProjectCloudflareSettings: (input: ProjectCloudflareSettingsInput) => Promise<ProjectCloudflareSettings>
     deleteProjectCloudflareSettings: (projectId: string) => Promise<void>
@@ -2940,7 +2992,10 @@ interface Window {
     previewRedisValue: (connectionId: string, input: { key: string; limit?: number }) => Promise<DataSourceRedisValuePreview>
     listS3Objects: (connectionId: string, input?: { prefix?: string; continuationToken?: string; limit?: number }) => Promise<DataSourceS3ListResult>
     previewS3Object: (connectionId: string, input: { key: string }) => Promise<DataSourceS3ObjectPreview>
-    listServiceConnections: () => Promise<ServiceConnectionRecord[]>
+    loginRailwayOAuth: (input: import('../../shared/railway-oauth').RailwayOAuthLoginInput) => Promise<ServiceConnectionRecord>
+    cancelRailwayOAuth: () => Promise<void>
+    disconnectRailwayOAuth: (connectionId: string) => Promise<ServiceConnectionRecord>
+    listServiceConnections: (projectId?: string) => Promise<ServiceConnectionRecord[]>
     saveServiceConnection: (input: ServiceConnectionInput) => Promise<ServiceConnectionRecord>
     deleteServiceConnection: (connectionId: string) => Promise<ServiceConnectionRecord[]>
     testServiceConnection: (connectionId: string) => Promise<{ ok: boolean; message: string; serviceCount: number }>
@@ -2949,8 +3004,9 @@ interface Window {
     saveProjectService: (input: ProjectServiceInput) => Promise<ProjectServiceRecord>
     saveServiceExternalProjectAlias: (input: ServiceExternalProjectAliasInput) => Promise<ProjectServiceRecord[]>
     bindProjectService: (input: { projectId: string; serviceId: string; repositoryId?: string }) => Promise<ProjectServiceRecord[]>
-    syncProjectServices: (connectionId?: string) => Promise<ProjectServiceRecord[]>
+    syncProjectServices: (connectionId?: string, projectId?: string) => Promise<ProjectServiceRecord[]>
     checkProjectServices: (projectId?: string) => Promise<ProjectServiceRecord[]>
+    checkServiceHealth: (scope: import('../../shared/service-health').ServiceHealthCheckScope) => Promise<ProjectServiceRecord[]>
     listLatestServiceMonitorChecks: (projectId: string) => Promise<ServiceMonitorCheckRecord[]>
     listServiceMonitorHistory: (projectId: string) => Promise<ServiceMonitorCheckRecord[]>
     listAllServiceMonitorHistory: () => Promise<ServiceMonitorCheckRecord[]>
@@ -2966,9 +3022,12 @@ interface Window {
     removeServiceDomain: (serviceId: string, domain: string, removeRedirects?: boolean) => Promise<ProjectServiceRecord>
     verifyServiceDomain: (serviceId: string, domain: string) => Promise<ProjectServiceRecord>
     inspectServiceDomainConfig: (serviceId: string, domain: string) => Promise<VercelDomainConfig>
-    listServiceRuntimeLogs: (serviceId: string, environmentName: string) => Promise<ServiceEnvironmentLogRecord[]>
+    listServiceRuntimeLogs: (serviceId: string, environmentName: string, deploymentId?: string) => Promise<ServiceEnvironmentLogRecord[]>
     inspectProjectDeploymentContext: (repositoryId: string) => Promise<DeploymentInspection>
     suggestProjectDeploymentConfig: (repositoryId: string, input: { provider: DeploymentProviderType; sourceMode: DeploymentSourceMode }) => Promise<ProjectDeploymentSuggestion>
+    readProjectRuntime: (projectId: string) => Promise<import('../../shared/project-runtime').ProjectRuntimeSnapshot[]>
+    refreshProjectRuntime: (input: { projectId: string; targetId: string }) => Promise<import('../../shared/project-runtime').ProjectRuntimeSnapshot>
+    readProjectRuntimeLogs: (input: { projectId: string; targetId: string }) => Promise<import('../../shared/project-runtime').ProjectRuntimeLog>
     listProjectDeploymentTargets: (projectId: string) => Promise<ProjectDeploymentTarget[]>
     saveProjectDeploymentTarget: (input: ProjectDeploymentTargetInput) => Promise<ProjectDeploymentTarget>
     deleteProjectDeploymentTarget: (projectId: string, targetId: string) => Promise<ProjectDeploymentTarget[]>
@@ -3025,6 +3084,11 @@ interface Window {
     verifyCodexAccount: (accountId: string) => Promise<AiRuntimeStatus>
     openCodexAccountLogin: (accountId: string) => Promise<TerminalSession>
     getCodexApiService: () => Promise<CodexApiServiceView>
+    onCodexConfigurationChanged: (listener: () => void) => () => void
+    previewCockpitImport: (sourcePath?: string) => Promise<import('../../shared/cockpit-import').CockpitImportPreview>
+    importCockpitData: (input: import('../../shared/cockpit-import').CockpitImportInput) => Promise<import('../../shared/cockpit-import').CockpitImportResult>
+    saveCodexApiServiceSettings: (input: { port: number; model: string }) => Promise<CodexApiServiceView>
+    copyCodexApiKey: () => Promise<void>
     startCodexApiService: (input?: { port?: number; model?: string }) => Promise<CodexApiServiceView>
     stopCodexApiService: () => Promise<CodexApiServiceView>
     rotateCodexApiKey: () => Promise<CodexApiServiceView>
@@ -3033,8 +3097,12 @@ interface Window {
     getCodexRuntimeStatus: (verify?: boolean) => Promise<AiRuntimeStatus>
     getCodexActivitySnapshot: () => Promise<CodexActivitySnapshot>
     listCodexSessions: () => Promise<CodexSessionsSnapshot>
+    listCodexModels: () => Promise<import('../../shared/codex-models').CodexModel[]>
     getCodexSession: (sessionId: string) => Promise<CodexSessionDetail>
     toggleCodexSessionPin: (sessionId: string) => Promise<CodexSessionSummary>
+    archiveCodexSessions: (input: CodexSessionBatchActionInput) => Promise<CodexSessionBatchActionResult>
+    unarchiveCodexSessions: (input: CodexSessionBatchActionInput) => Promise<CodexSessionBatchActionResult>
+    deleteCodexSessions: (input: CodexSessionBatchActionInput) => Promise<CodexSessionBatchActionResult>
     sendCodexSessionMessage: (input: CodexSessionMessageInput) => Promise<CodexSessionDetail>
     cancelCodexSession: (sessionId: string) => Promise<CodexSessionDetail>
     onCodexSessionEvent: (listener: (event: CodexSessionEvent) => void) => () => void
@@ -3056,17 +3124,6 @@ interface Window {
     deleteCodexTask: (taskId: string) => Promise<CodexTaskRecord[]>
     getCodexTaskEnvironment: (taskId: string) => Promise<CodexTaskEnvironment>
     onCodexTaskEvent: (listener: (event: CodexTaskEvent) => void) => () => void
-    listManagedTasks: (projectId?: string) => Promise<ManagedTask[]>
-    syncManagedTasks: () => Promise<ManagedTask[]>
-    importLegacyManagedTasks: (tasks: LegacyManagedTaskImport[]) => Promise<ManagedTask[]>
-    createManagedTask: (input: ManagedTaskCreateInput) => Promise<ManagedTask>
-    saveManagedTaskPlan: (input: { taskId: string; subtasks: ManagedTaskPlanItem[] }) => Promise<ManagedTask>
-    executeManagedTask: (input: { taskId: string; baseBranch?: string }) => Promise<ManagedTask>
-    cancelManagedTask: (taskId: string) => Promise<ManagedTask>
-    approveManagedTaskReview: (taskId: string) => Promise<ManagedTask>
-    commitManagedTask: (input: { taskId: string; message?: string }) => Promise<ManagedTask>
-    publishManagedTask: (input: { taskId: string; targetBranch: 'develop' | 'preview' }) => Promise<ManagedTask>
-    onManagedTaskEvent: (listener: (task: ManagedTask) => void) => () => void
     listOpenRouterModels: () => Promise<OpenRouterModel[]>
     saveAiSettings: (input: AiSettingsInput) => Promise<AiSettingsView>
     getOverviewSnapshot: () => Promise<OverviewSnapshot>

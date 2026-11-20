@@ -10,6 +10,7 @@ function readRendererSource(fileName: string): string {
 describe('global settings layout', () => {
   it('groups settings entries by a single navigation model', () => {
     const source = readRendererSource('App.tsx')
+    const settingsPanelSource = source.match(/function SettingsPanel\([\s\S]*?\n}\n\nfunction /)?.[0] ?? ''
 
     assert.match(source, /type SettingsOverviewCategory/)
     assert.match(source, /title: '界面与系统'[\s\S]*keys: \['appearance', 'menu-bar', 'log-refresh'\]/)
@@ -18,9 +19,18 @@ describe('global settings layout', () => {
     assert.match(source, /title: '应用维护'[\s\S]*keys: \['updates'\]/)
     assert.match(source, /const settingsModuleDefinitions: SettingsModuleDefinition\[\]/)
     assert.match(source, /type SettingsStatusKind = 'loading'/)
-    assert.match(source, /const settingsAttentionModules = settingsModules\.filter/)
-    assert.match(source, /className="settings-navigation"/)
-    assert.match(source, /className="settings-overview-summary"/)
+    assert.match(source, /function SettingsSidebar/)
+    assert.match(source, /className="settings-sidebar-navigation"/)
+    assert.match(source, /settingsActiveModule/)
+    assert.match(source, /settingsBackKey/)
+    assert.match(source, /function openSettingsModule\(module: SettingsModuleKey\): void \{[\s\S]*if \(activeKey !== 'settings'\) \{[\s\S]*setSettingsBackKey\(activeKey\)/)
+    assert.match(source, /function closeSettings\(\): void \{[\s\S]*isNavigationKeyVisible\(appMode, settingsBackKey\)/)
+    assert.match(source, /className="settings-page-back"/)
+    assert.doesNotMatch(source, /className="settings-navigation"/)
+    assert.doesNotMatch(settingsPanelSource, /返回总览/)
+    assert.doesNotMatch(source, /className="settings-overview-summary"/)
+    assert.match(source, /type SettingsModuleKey =\s*\| 'appearance'/)
+    assert.match(source, /useState<SettingsModuleKey>\('appearance'\)/)
     assert.match(source, /刷新设置状态/)
   })
 
@@ -47,12 +57,15 @@ describe('global settings layout', () => {
   it('styles settings as a stable navigation and row layout', () => {
     const styles = readRendererSource('styles.css')
 
-    assert.match(styles, /\.settings-layout \{[\s\S]*grid-template-columns: minmax\(250px, 292px\)/)
-    assert.match(styles, /\.settings-navigation \{[\s\S]*height: 100%;[\s\S]*overflow-y: auto;/)
-    assert.match(styles, /\.settings-main \{[\s\S]*height: 100%;[\s\S]*overflow-y: auto;/)
+    // Scroll reachability is verified with real wheel input by
+    // scripts/fixtures/settings-layout-smoke.mjs, rather than prescribing a
+    // viewport-sized nested scroller that can hide the last settings actions.
+    assert.match(styles, /\.settings-sidebar-navigation \{[\s\S]*height: 100%;[\s\S]*overflow-y: auto;/)
     assert.match(styles, /\.settings-entry-row \{[\s\S]*grid-template-columns: 32px minmax\(0, 1fr\) auto 14px;/)
+    assert.match(styles, /\.settings-sidebar-entry \{[\s\S]*grid-template-columns: 32px minmax\(0, 1fr\) 14px;/)
+    assert.doesNotMatch(styles, /\.settings-navigation/)
     assert.match(styles, /\.settings-status-verified \{[\s\S]*var\(--success-text\)/)
-    assert.match(styles, /\.settings-overview-summary \{[\s\S]*grid-template-columns: 42px minmax\(0, 1fr\) auto;/)
+    assert.doesNotMatch(styles, /\.settings-overview-summary/)
     assert.match(styles, /\.oa-guide-panel \{[\s\S]*display: grid;[\s\S]*gap: 14px;/)
     assert.match(styles, /\.oa-guide-steps \{[\s\S]*grid-template-columns: repeat\(5, minmax\(0, 1fr\)\);/)
   })

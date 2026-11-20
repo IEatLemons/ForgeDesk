@@ -1,3 +1,4 @@
+import { message } from './app-message'
 import {
   Alert,
   Button,
@@ -15,13 +16,12 @@ import {
   Select,
   Space,
   Spin,
-  Table,
   Tabs,
   Tag,
-  Typography,
-  message
+  Typography
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import { DataTable as Table } from './data-table'
 import {
   CloudOutlined,
   DatabaseOutlined,

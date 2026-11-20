@@ -1,12 +1,50 @@
+import type { RailwayOAuthLoginInput } from '../shared/railway-oauth'
+import type { CockpitImportInput } from '../shared/cockpit-import'
+import type { ServiceHealthCheckScope } from '../shared/service-health'
 import { contextBridge, ipcRenderer } from 'electron'
 import { parseGitIpcPayload } from './git-ipc'
+import type { TaskCommand, TaskHistoryQuery } from '../shared/task-workspace'
 
 function invokeGitIpc<T>(channel: string, ...args: unknown[]): Promise<T> {
   return ipcRenderer.invoke(channel, ...args).then((payload: unknown) => parseGitIpcPayload<T>(channel, payload))
 }
 
 contextBridge.exposeInMainWorld('forgeDesk', {
+  readProjectDirectorySummaries: (input: { projectIds: string[] }) => ipcRenderer.invoke('project:directory:summaries', input),
+  readProjectOperations: (projectId: string) => ipcRenderer.invoke('project:operations:read', projectId),
+  refreshProjectOperations: (input: { projectId: string; force?: boolean }) => ipcRenderer.invoke('project:operations:refresh', input),
+  onProjectOperationsUpdated: (listener: (projectId: string) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, projectId: string): void => listener(projectId)
+    ipcRenderer.on('project:operations:updated', wrapped)
+    return () => ipcRenderer.removeListener('project:operations:updated', wrapped)
+  },
+  onWorkspaceUpdated: (listener: (snapshot: WorkspaceSnapshot) => void) => {
+    const wrapped=(_event:Electron.IpcRendererEvent,payload:unknown):void=>listener(parseGitIpcPayload<WorkspaceSnapshot>('workspace:updated',payload))
+    ipcRenderer.on('workspace:updated',wrapped)
+    return ()=>ipcRenderer.removeListener('workspace:updated',wrapped)
+  },
+  readProjectRuntime: (projectId: string) => ipcRenderer.invoke('project:runtime:read', projectId),
+  refreshProjectRuntime: (input: { projectId: string; targetId: string }) => ipcRenderer.invoke('project:runtime:refresh', input),
+  readProjectRuntimeLogs: (input: { projectId: string; targetId: string }) => ipcRenderer.invoke('project:runtime:logs', input),
+  initializeTaskWorkspace: (legacy: Record<string, string>) => ipcRenderer.invoke('tasks:initialize', legacy),
+  getTaskWorkspace: () => ipcRenderer.invoke('tasks:snapshot'),
+  runTaskCommand: (command: TaskCommand) => ipcRenderer.invoke('tasks:command', command),
+  getTaskHistory: (query?: TaskHistoryQuery) => ipcRenderer.invoke('tasks:history', query),
+  addTaskAttachments: (taskId: string) => ipcRenderer.invoke('tasks:attachments:add', taskId),
+  openTaskAttachment: (id: string) => ipcRenderer.invoke('tasks:attachments:open', id),
+  readTaskAttachment: (id: string) => ipcRenderer.invoke('tasks:attachments:read', id),
+  onTaskWorkspaceUpdated: (listener: () => void) => {
+    const wrapped = () => listener()
+    ipcRenderer.on('tasks:updated', wrapped)
+    return () => ipcRenderer.removeListener('tasks:updated', wrapped)
+  },
+  onTaskFocus: (listener: (id: string) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, id: string) => listener(id)
+    ipcRenderer.on('tasks:focus', wrapped)
+    return () => ipcRenderer.removeListener('tasks:focus', wrapped)
+  },
   listProjects: () => invokeGitIpc<WorkspaceSnapshot>('projects:list'),
+  setProjectArchived: (input: { id: string; archived: boolean }) => invokeGitIpc<WorkspaceSnapshot>('projects:archive', input),
   createProject: (input: { name: string; workspacePath: string; repositories: ScannedRepository[] }) => invokeGitIpc<WorkspaceSnapshot>('projects:create', input),
   createEmptyProject: (input: { name: string; parentPath: string }) => invokeGitIpc<WorkspaceSnapshot>('projects:create-empty', input),
   createProjectFromRemote: (input: { name: string; remoteUrl: string; parentPath: string }) => invokeGitIpc<WorkspaceSnapshot>('projects:create-from-remote', input),
@@ -26,9 +64,10 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   deleteAiProjectResourceLink: (input: { providerId: string; resourcePath: string }) => ipcRenderer.invoke('ai-project-resource-link:delete', input),
   deleteProject: (projectId: string) => invokeGitIpc<WorkspaceSnapshot>('projects:delete', projectId),
   rescanProjectRepositories: (projectId: string) => invokeGitIpc<WorkspaceSnapshot>('project:repositories:rescan', projectId),
+  removeUnavailableRepositoryRecord: (repositoryId: string) => invokeGitIpc<WorkspaceSnapshot>('repository:record:remove', repositoryId),
   initializeProjectRepository: (projectId: string) => invokeGitIpc<WorkspaceSnapshot>('project:repository:init', projectId),
   listRepositories: (projectId?: string) => invokeGitIpc<RepositoryRecord[]>('repositories:list', projectId),
-  getRepositoryDetail: (repositoryId: string) => invokeGitIpc<RepositoryRecord>('repository:detail', repositoryId),
+  getRepositoryDetail: (repositoryId: string, refresh = true) => invokeGitIpc<RepositoryRecord>('repository:detail', repositoryId, refresh),
   listRepositoryCommits: (repositoryId: string, options?: { startDate?: string; endDate?: string; branchName?: string; offset?: number; limit?: number }) =>
     invokeGitIpc<GitCommitRecord[]>('repository:commits', repositoryId, options),
   getRepositoryCommitGraph: (repositoryId: string, options?: { startDate?: string; endDate?: string; branchName?: string; offset?: number; limit?: number }) =>
@@ -41,12 +80,15 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   getRepositoryTagSyncStatus: (repositoryId: string) => invokeGitIpc<RepositoryTagSyncSnapshot>('repository:tag-sync-status', repositoryId),
   pushRepositoryTag: (repositoryId: string, input: GitTagPushInput) => invokeGitIpc<RepositoryTagSyncSnapshot>('repository:tag:push', repositoryId, input),
   pushRepositoryMissingTags: (repositoryId: string, input?: { tagName?: string }) => invokeGitIpc<RepositoryTagPushBatchResult>('repository:tags:push-missing', repositoryId, input),
+  refreshRepositoryRemotes: (repositoryId: string) => invokeGitIpc<RepositoryRecord>('repository:remotes:refresh', repositoryId),
   saveRepositoryRemote: (input: RepositoryRemoteInput) => invokeGitIpc<RepositoryRecord>('repository:remote:save', input),
   deleteRepositoryRemote: (repositoryId: string, remoteName: string) => invokeGitIpc<RepositoryRecord>('repository:remote:delete', repositoryId, remoteName),
   fetchRepositoryRemote: (repositoryId: string, remoteName?: string, operationId?: string) => invokeGitIpc<RepositoryRecord>('repository:remote:fetch', repositoryId, remoteName, operationId),
+  pruneRepositoryBranches: (repositoryId: string, operationId?: string) => invokeGitIpc<GitBranchPruneResult>('repository:branch:prune', repositoryId, operationId),
   switchRepositoryBranch: (repositoryId: string, input: GitBranchSwitchInput) => invokeGitIpc<RepositoryRecord>('repository:branch:switch', repositoryId, input),
   runRepositoryGitCommand: (input: GitCommandRequest) => invokeGitIpc<GitCommandResult>('repository:git-command', input),
   getRepositoryWorkspaceStatus: (repositoryId: string) => invokeGitIpc<GitWorkspaceStatus>('repository:workspace-status', repositoryId),
+  gitPull: (repositoryId: string, input: {remote:string;branch:string}, operationId?:string) => invokeGitIpc<GitOperationResult>('repository:git-pull',repositoryId,input,operationId),
   gitAdd: (repositoryId: string, input: GitAddInput) => invokeGitIpc<GitOperationResult>('repository:git-add', repositoryId, input),
   gitCommit: (repositoryId: string, input: GitCommitInput) => invokeGitIpc<GitOperationResult>('repository:git-commit', repositoryId, input),
   gitPush: (repositoryId: string, input: GitPushInput, operationId?: string) => invokeGitIpc<GitOperationResult>('repository:git-push', repositoryId, input, operationId),
@@ -113,6 +155,7 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   deleteProjectPlaneBinding: (projectId: string) => ipcRenderer.invoke('plane:binding:delete', projectId),
   getPlaneProjectContent: (projectId: string) => ipcRenderer.invoke('plane:project-content:get', projectId),
   openPlane: (projectId?: string) => ipcRenderer.invoke('plane:open', projectId),
+  openProjectWindow: (projectId: string) => ipcRenderer.invoke('project:window:open', projectId),
   getProjectCloudflareSettings: (projectId: string) => ipcRenderer.invoke('project:cloudflare:settings:get', projectId),
   saveProjectCloudflareSettings: (input: ProjectCloudflareSettingsInput) => ipcRenderer.invoke('project:cloudflare:settings:save', input),
   deleteProjectCloudflareSettings: (projectId: string) => ipcRenderer.invoke('project:cloudflare:settings:delete', projectId),
@@ -135,7 +178,10 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   previewRedisValue: (connectionId: string, input: { key: string; limit?: number }) => ipcRenderer.invoke('data-source:redis:value', connectionId, input),
   listS3Objects: (connectionId: string, input?: { prefix?: string; continuationToken?: string; limit?: number }) => ipcRenderer.invoke('data-source:s3:objects', connectionId, input),
   previewS3Object: (connectionId: string, input: { key: string }) => ipcRenderer.invoke('data-source:s3:object', connectionId, input),
-  listServiceConnections: () => ipcRenderer.invoke('service:connections:list'),
+  loginRailwayOAuth: (input: RailwayOAuthLoginInput) => ipcRenderer.invoke('service:railway:oauth:login', input),
+  cancelRailwayOAuth: () => ipcRenderer.invoke('service:railway:oauth:cancel'),
+  disconnectRailwayOAuth: (connectionId: string) => ipcRenderer.invoke('service:railway:oauth:disconnect', connectionId),
+  listServiceConnections: (projectId?: string) => ipcRenderer.invoke('service:connections:list', projectId),
   saveServiceConnection: (input: ServiceConnectionInput) => ipcRenderer.invoke('service:connection:save', input),
   deleteServiceConnection: (connectionId: string) => ipcRenderer.invoke('service:connection:delete', connectionId),
   testServiceConnection: (connectionId: string) => ipcRenderer.invoke('service:connection:test', connectionId),
@@ -144,8 +190,9 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   saveProjectService: (input: ProjectServiceInput) => ipcRenderer.invoke('project:service:save', input),
   saveServiceExternalProjectAlias: (input: ServiceExternalProjectAliasInput) => ipcRenderer.invoke('service:external-project:alias:save', input),
   bindProjectService: (input: { projectId: string; serviceId: string; repositoryId?: string }) => ipcRenderer.invoke('project:service:bind', input),
-  syncProjectServices: (connectionId?: string) => ipcRenderer.invoke('project:services:sync', connectionId),
+  syncProjectServices: (connectionId?: string, projectId?: string) => ipcRenderer.invoke('project:services:sync', connectionId, projectId),
   checkProjectServices: (projectId?: string) => ipcRenderer.invoke('service:monitor:check', projectId),
+  checkServiceHealth: (scope: ServiceHealthCheckScope) => ipcRenderer.invoke('service:monitor:check-scoped', scope),
   listLatestServiceMonitorChecks: (projectId: string) => ipcRenderer.invoke('service:monitor:latest', projectId),
   listServiceMonitorHistory: (projectId: string) => ipcRenderer.invoke('service:monitor:history', projectId),
   listAllServiceMonitorHistory: () => ipcRenderer.invoke('service:monitor:history:all'),
@@ -161,7 +208,7 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   removeServiceDomain: (serviceId: string, domain: string, removeRedirects?: boolean) => ipcRenderer.invoke('service:domain:remove', serviceId, domain, removeRedirects),
   verifyServiceDomain: (serviceId: string, domain: string) => ipcRenderer.invoke('service:domain:verify', serviceId, domain),
   inspectServiceDomainConfig: (serviceId: string, domain: string) => ipcRenderer.invoke('service:domain:config', serviceId, domain),
-  listServiceRuntimeLogs: (serviceId: string, environmentName: string) => ipcRenderer.invoke('service:runtime:logs', serviceId, environmentName),
+  listServiceRuntimeLogs: (serviceId: string, environmentName: string, deploymentId?: string) => ipcRenderer.invoke('service:runtime:logs', serviceId, environmentName, deploymentId),
   inspectProjectDeploymentContext: (repositoryId: string) => ipcRenderer.invoke('project:deployment:context:inspect', repositoryId),
   suggestProjectDeploymentConfig: (repositoryId: string, input: { provider: DeploymentProviderType; sourceMode: DeploymentSourceMode }) =>
     ipcRenderer.invoke('project:deployment:suggest', repositoryId, input),
@@ -235,6 +282,15 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   verifyCodexAccount: (accountId: string) => ipcRenderer.invoke('codex:accounts:verify', accountId),
   openCodexAccountLogin: (accountId: string) => ipcRenderer.invoke('codex:accounts:login-terminal', accountId),
   getCodexApiService: () => ipcRenderer.invoke('codex:api-service:get'),
+  onCodexConfigurationChanged: (listener: () => void) => {
+    const wrapped = (): void => listener()
+    ipcRenderer.on('codex:configuration:updated', wrapped)
+    return () => ipcRenderer.removeListener('codex:configuration:updated', wrapped)
+  },
+  previewCockpitImport: (sourcePath?: string) => ipcRenderer.invoke('codex:cockpit:preview', sourcePath),
+  importCockpitData: (input: CockpitImportInput) => ipcRenderer.invoke('codex:cockpit:import', input),
+  saveCodexApiServiceSettings: (input: { port: number; model: string }) => ipcRenderer.invoke('codex:api-service:save', input),
+  copyCodexApiKey: () => ipcRenderer.invoke('codex:api-service:copy-key'),
   startCodexApiService: (input?: { port?: number; model?: string }) => ipcRenderer.invoke('codex:api-service:start', input),
   stopCodexApiService: () => ipcRenderer.invoke('codex:api-service:stop'),
   rotateCodexApiKey: () => ipcRenderer.invoke('codex:api-service:rotate-key'),
@@ -243,8 +299,12 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   getCodexRuntimeStatus: (verify?: boolean) => ipcRenderer.invoke('codex:runtime:status', verify),
   getCodexActivitySnapshot: () => ipcRenderer.invoke('codex:activity:snapshot'),
   listCodexSessions: () => ipcRenderer.invoke('codex:sessions:list'),
+  listCodexModels: () => ipcRenderer.invoke('codex:models:list'),
   getCodexSession: (sessionId: string) => ipcRenderer.invoke('codex:sessions:get', sessionId),
   toggleCodexSessionPin: (sessionId: string) => ipcRenderer.invoke('codex:sessions:pin', sessionId),
+  archiveCodexSessions: (input: CodexSessionBatchActionInput) => ipcRenderer.invoke('codex:sessions:archive', input),
+  unarchiveCodexSessions: (input: CodexSessionBatchActionInput) => ipcRenderer.invoke('codex:sessions:unarchive', input),
+  deleteCodexSessions: (input: CodexSessionBatchActionInput) => ipcRenderer.invoke('codex:sessions:delete', input),
   sendCodexSessionMessage: (input: CodexSessionMessageInput) => ipcRenderer.invoke('codex:sessions:send', input),
   cancelCodexSession: (sessionId: string) => ipcRenderer.invoke('codex:sessions:cancel', sessionId),
   getCodexProjectMonitorSnapshot: () => invokeGitIpc<CodexProjectMonitorSnapshot>('codex:project-monitor:snapshot'),
@@ -303,21 +363,6 @@ contextBridge.exposeInMainWorld('forgeDesk', {
     const wrapped = (_event: Electron.IpcRendererEvent, event: CodexTaskEvent): void => listener(event)
     ipcRenderer.on('codex:tasks:event', wrapped)
     return () => ipcRenderer.removeListener('codex:tasks:event', wrapped)
-  },
-  listManagedTasks: (projectId?: string) => ipcRenderer.invoke('managed-tasks:list', projectId),
-  syncManagedTasks: () => ipcRenderer.invoke('managed-tasks:sync'),
-  importLegacyManagedTasks: (tasks: LegacyManagedTaskImport[]) => ipcRenderer.invoke('managed-tasks:import-legacy', tasks),
-  createManagedTask: (input: ManagedTaskCreateInput) => ipcRenderer.invoke('managed-tasks:create', input),
-  saveManagedTaskPlan: (input: { taskId: string; subtasks: ManagedTaskPlanItem[] }) => ipcRenderer.invoke('managed-tasks:plan', input),
-  executeManagedTask: (input: { taskId: string; baseBranch?: string }) => ipcRenderer.invoke('managed-tasks:execute', input),
-  cancelManagedTask: (taskId: string) => ipcRenderer.invoke('managed-tasks:cancel', taskId),
-  approveManagedTaskReview: (taskId: string) => ipcRenderer.invoke('managed-tasks:review:approve', taskId),
-  commitManagedTask: (input: { taskId: string; message?: string }) => ipcRenderer.invoke('managed-tasks:commit', input),
-  publishManagedTask: (input: { taskId: string; targetBranch: 'develop' | 'preview' }) => ipcRenderer.invoke('managed-tasks:publish', input),
-  onManagedTaskEvent: (listener: (task: ManagedTask) => void) => {
-    const wrapped = (_event: Electron.IpcRendererEvent, task: ManagedTask): void => listener(task)
-    ipcRenderer.on('managed-tasks:event', wrapped)
-    return () => ipcRenderer.removeListener('managed-tasks:event', wrapped)
   },
   listOpenRouterModels: () => ipcRenderer.invoke('settings:ai:models:openrouter'),
   saveAiSettings: (input: AiSettingsInput) => ipcRenderer.invoke('settings:ai:save', input),

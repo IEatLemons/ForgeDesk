@@ -4,6 +4,7 @@ export type GraphCommitInput = {
 }
 
 export type GitGraphRow<TCommit extends GraphCommitInput = GraphCommitInput> = TCommit & {
+  graphHiddenParentHashes: string[]
   graphLanes: string[]
   graphLaneIndex: number
   graphParentLaneIndexes: number[]
@@ -17,8 +18,8 @@ export type GraphParentEdge = {
   toLaneIndex: number
 }
 
-export const gitGraphLaneWidth = 16
-export const gitGraphColumnMinWidth = 152
+export const gitGraphLaneWidth = 24
+export const gitGraphColumnMinWidth = 160
 export const workingTreeCommitHash = '__FORGEDESK_WORKING_TREE__'
 export const gitLogRefreshPreferenceStorageKey = 'forgedesk.gitLogRefreshPreferences'
 export const gitLogRefreshPreferenceChangedEvent = 'forgedesk:git-log-refresh-preferences-changed'
@@ -31,10 +32,13 @@ export const gitLogRefreshIntervalBounds = {
 export const gitLogMaxLoadedCommitBounds = {
   minCommits: 100,
   maxCommits: 1000,
-  step: 50
+  step: 100
 }
+export const gitLogMaxLoadedCommitOptions = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]
 export const gitLogScrollLoadBatchSize = 50
-const gitGraphColumnPadding = 56
+export const gitLogScrollPrefetchCommitCount = 20
+export const gitLogWindowSize = 100
+const gitGraphColumnPadding = 32
 
 export type GitLogRefreshPreferences = {
   autoRefreshEnabled: boolean
@@ -196,6 +200,29 @@ export type BranchGroup = {
   items: BranchGroupItem[]
 }
 
+export function filterBranchGroups(groups: BranchGroup[], query: string): BranchGroup[] {
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+
+  if (!normalizedQuery) {
+    return groups
+  }
+
+  return groups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => item.name.toLocaleLowerCase().includes(normalizedQuery))
+  }))
+}
+
+export function countBranchGroupItems(groups: BranchGroup[]): number {
+  return groups.reduce((count, group) => count + group.items.length, 0)
+}
+
+export function findCommitIndexByHash(commits: Array<{ hash: string }>, hash: string): number {
+  const normalizedHash = hash.trim().toLowerCase()
+  if (!normalizedHash) return -1
+  return commits.findIndex((commit) => commit.hash.toLowerCase() === normalizedHash)
+}
+
 export type RefTone = 'blue' | 'cyan' | 'gold' | 'default'
 
 export type BranchTagColorRule = {
@@ -255,6 +282,28 @@ export function getNextVisibleCommitCount({
   return Math.min(total, current + batchSize)
 }
 
+export function shouldPrefetchGitLogWindow({
+  direction,
+  visibleStartIndex,
+  visibleEndIndex,
+  windowLength,
+  threshold = gitLogScrollPrefetchCommitCount
+}: {
+  direction: 'older' | 'newer'
+  visibleStartIndex: number
+  visibleEndIndex: number
+  windowLength: number
+  threshold?: number
+}): boolean {
+  if (windowLength <= 0 || threshold < 0) {
+    return false
+  }
+
+  return direction === 'newer'
+    ? visibleStartIndex <= threshold
+    : windowLength - 1 - visibleEndIndex <= threshold
+}
+
 export function mergeGitLogCommitWindow<T>({
   current,
   page,
@@ -307,9 +356,22 @@ export function getGraphLaneColor(index: number): string {
   return `hsl(${hue} ${saturation}% ${lightness}%)`
 }
 
+export type GitGraphLayout = { columnWidth: number; minimumWidth: number; maximumWidth: number; laneOffset: number; laneWidth: number; laneCount: number }
+export function getGitGraphLayout(rows: GitGraphRow[], options: { preferredWidth?: number | null; minimumWidth?: number } = {}): GitGraphLayout {
+  const laneCount = rows.reduce((max, row) => Math.max(max, getGraphLaneCount(row)), 1)
+  const minimumWidth = Math.max(gitGraphColumnMinWidth, laneCount * gitGraphLaneWidth + gitGraphColumnPadding)
+  const maximumWidth = Math.max(640, minimumWidth)
+  const preferred = Number.isFinite(options.preferredWidth) ? Math.min(maximumWidth, options.preferredWidth!) : 0
+  const floor = Number.isFinite(options.minimumWidth) ? options.minimumWidth! : 0
+  const columnWidth = Math.max(minimumWidth, preferred, floor)
+  const laneWidth = laneCount > 1 ? Math.min(40, Math.max(gitGraphLaneWidth, (columnWidth - 48) / (laneCount - 1))) : gitGraphLaneWidth
+  // Every row shares the same coordinates, including lanes passing through it.
+  const laneOffset = (columnWidth - (laneCount - 1) * laneWidth) / 2
+  return { columnWidth, minimumWidth, maximumWidth, laneOffset, laneWidth, laneCount }
+}
+
 export function getGitGraphColumnWidth(rows: GitGraphRow[]): number {
-  const maxLaneCount = rows.reduce((max, row) => Math.max(max, getGraphLaneCount(row)), 1)
-  return Math.max(gitGraphColumnMinWidth, maxLaneCount * gitGraphLaneWidth + gitGraphColumnPadding)
+  return getGitGraphLayout(rows).columnWidth
 }
 
 export function getGraphCellBottomLaneIndexes(row: GitGraphRow): number[] {
@@ -435,6 +497,7 @@ export function createGraphRows<TCommit extends GraphCommitInput>(commits: TComm
 
     rows.push({
       ...commit,
+      graphHiddenParentHashes: commit.parentHashes.filter(hash => !visibleCommitHashes.has(hash)),
       graphLanes,
       graphLaneIndex: laneIndex,
       graphParentLaneIndexes: uniqueSortedIndexes(parentLaneIndexes),

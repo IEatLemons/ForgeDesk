@@ -2009,6 +2009,41 @@
   gap: 3px;
 }
 
+.codex-session-sidebar > .ant-space-compact,
+.codex-session-status-filter {
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.codex-session-selection-toolbar,
+.codex-session-batch-actions {
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.codex-session-selection-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.codex-session-selection-toolbar .ant-checkbox-wrapper,
+.codex-session-selection-toolbar .ant-typography {
+  font-size: 11px;
+}
+
+.codex-session-batch-actions {
+  padding-top: 10px;
+  border-top: 1px solid var(--app-border-soft);
+}
+
+.codex-session-row-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .codex-session-row-preview {
   display: -webkit-box;
   overflow: hidden;
@@ -2205,6 +2240,12 @@
   border-bottom: 1px solid var(--app-border);
   background: var(--subtle-bg);
 }
+
+.codex-session-archive-filter { margin:0 14px 12px;font-size:12px; }
+.codex-session-row-worktree { display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--app-muted);font-size:11px;line-height:1.6; }
+.codex-session-worktree-info { flex-shrink:0;display:flex;flex-direction:column;gap:6px;padding:12px 28px;border-bottom:1px solid var(--app-border);background:var(--panel-bg);font-size:12px; }
+.codex-session-worktree-info .ant-tag { margin-inline-end:0; }
+.codex-session-worktree-path { overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px; }
 
 .codex-session-conversation {
   display: grid;
@@ -2889,12 +2930,42 @@ body {
 .app-titlebar-title {
   position: absolute;
   left: 50%;
+  display: flex;
+  align-items: center;
+  max-width: min(620px, calc(100vw - 520px));
+  overflow: hidden;
   transform: translateX(-50%);
   color: var(--app-text);
   font-size: 13px;
   font-weight: 700;
   line-height: 1;
+  white-space: nowrap;
   pointer-events: none;
+}
+
+.app-titlebar-breadcrumb-item {
+  display: inline-flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+}
+
+.app-titlebar-breadcrumb-item.is-current {
+  max-width: 260px;
+}
+
+.app-titlebar-breadcrumb-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-titlebar-breadcrumb-separator {
+  flex: 0 0 auto;
+  margin: 0 7px;
+  color: var(--app-muted);
+  font-weight: 500;
 }
 
 .app-titlebar-system-strip {
@@ -3734,6 +3805,27 @@ body {
   background: var(--sidebar-bg) !important;
 }
 
+.sidebar .ant-layout-sider-children {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.sidebar-collapse-trigger {
+  display: grid;
+  place-items: center;
+  height: 48px;
+  color: var(--app-muted);
+  font-size: 16px;
+  transition: color 0.2s, background-color 0.2s;
+}
+
+.sidebar-collapse-trigger:hover,
+.sidebar-collapse-trigger:focus-visible {
+  color: var(--app-text);
+  background: var(--table-row-hover-bg);
+}
+
 .app-shell-with-titlebar .sidebar {
   top: var(--app-titlebar-height);
   height: calc(100vh - var(--app-titlebar-height));
@@ -3743,7 +3835,8 @@ body {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1;
+  height: auto;
   min-height: 0;
   padding-bottom: var(--app-status-bar-height);
   overflow: hidden;
@@ -3853,6 +3946,15 @@ body {
 .panel h4,
 .workspace-section h3 {
   margin: 0;
+}
+
+.sidebar.ant-layout-sider-collapsed .brand {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.sidebar.ant-layout-sider-collapsed .brand-copy {
+  display: none;
 }
 
 .brand-copy {
@@ -4036,6 +4138,43 @@ button.app-status-bar-item:hover {
 
 .app-status-bar-quick-build {
   font-weight: 600;
+}
+
+.app-status-bar-build-log {
+  flex-shrink: 0;
+}
+
+.quick-build-log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quick-build-log-hint {
+  margin: 10px 0;
+  font-size: 12px;
+}
+
+.quick-build-log-output {
+  min-height: 240px;
+  max-height: min(50vh, 520px);
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--app-text);
+  background: var(--subtle-bg);
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.quick-build-log-output:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .app-status-bar-quick-build.is-running {
@@ -5285,7 +5424,7 @@ button.app-status-bar-item:hover {
   min-width: 0;
   max-width: 100%;
   padding: 20px;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .project-list-heading {
@@ -5308,6 +5447,39 @@ button.app-status-bar-item:hover {
   margin-top: 12px;
 }
 
+.project-group-filter {
+  display: flex;
+  gap: 8px;
+  margin: 2px -2px 0;
+  padding: 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.project-group-filter-option {
+  flex: 0 0 auto;
+  border-radius: 999px;
+}
+
+.project-group-filter-option span {
+  margin-left: 4px;
+  opacity: 0.76;
+}
+
+.project-group-filter-manage {
+  flex: 0 0 auto;
+  margin-left: 4px;
+}
+
+.project-group-filter-empty {
+  min-height: 220px;
+  display: grid;
+  place-items: center;
+  margin-top: 12px;
+  border: 1px dashed var(--app-border);
+  border-radius: 8px;
+}
+
 .project-list-table .ant-table,
 .project-list-table .ant-table-container,
 .project-list-table .ant-table-content {
@@ -5315,7 +5487,8 @@ button.app-status-bar-item:hover {
 }
 
 .project-list-table .ant-table-content {
-  overflow-x: hidden !important;
+  overflow-x: auto !important;
+  scrollbar-width: thin;
 }
 
 .project-list-table .ant-table-cell {
@@ -5333,7 +5506,24 @@ button.app-status-bar-item:hover {
 }
 
 .project-list-name-cell {
+  display: grid;
+  gap: 2px;
   max-width: 100%;
+}
+
+.project-list-branches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.project-list-branches > .ant-tag {
+  max-width: 100%;
+  margin-inline-end: 0;
+}
+
+.project-list-branches .table-text {
+  color: inherit;
 }
 
 .project-favorite-button {
@@ -5361,8 +5551,6 @@ button.app-status-bar-item:hover {
   max-width: 100%;
   font-size: 12px;
   line-height: 1.35;
-  overflow-wrap: anywhere;
-  word-break: break-word;
 }
 
 .project-list-actions {
@@ -5439,6 +5627,77 @@ button.app-status-bar-item:hover {
   max-width: 100%;
   container-type: inline-size;
   container-name: project-detail;
+}
+
+.project-detail-sticky-header {
+  position: fixed;
+  top: var(--app-titlebar-height);
+  right: 28px;
+  left: calc(236px + 28px);
+  z-index: 1190;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 16px;
+  min-width: 0;
+  min-height: 54px;
+  margin: 0;
+  padding: 4px 0 12px;
+  border-bottom: 1px solid var(--app-border-soft);
+  background: var(--panel-bg);
+}
+
+.project-detail-sticky-header-slot {
+  height: 66px;
+  margin: -4px 0 12px;
+}
+
+.project-detail-page.is-sidebar-collapsed .project-detail-sticky-header {
+  left: calc(72px + 28px);
+}
+
+.project-detail-page.is-project-window .project-detail-sticky-header {
+  left: 28px;
+}
+
+.project-detail-sticky-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  color: var(--primary);
+}
+
+.project-detail-back-button {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  color: var(--app-muted);
+  font-size: 18px;
+}
+
+.project-detail-back-button:hover,
+.project-detail-back-button:focus-visible {
+  color: var(--primary);
+  background: var(--primary-surface);
+}
+
+.project-detail-sticky-name {
+  min-width: 0;
+  max-width: min(720px, 70vw);
+  margin: 0 !important;
+  color: var(--app-text) !important;
+  font-size: 28px !important;
+  line-height: 1.15 !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-detail-sticky-tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .project-title-stack {
@@ -5538,6 +5797,11 @@ button.app-status-bar-item:hover {
   margin: 0;
 }
 
+.project-detail-heading h3 {
+  font-size: 34px;
+  line-height: 1.15;
+}
+
 .project-card-metrics {
   margin-top: 18px;
   color: var(--app-muted);
@@ -5554,11 +5818,42 @@ button.app-status-bar-item:hover {
 
 .project-detail-actions {
   display: flex;
-  justify-content: flex-start;
-  justify-self: stretch;
-  align-self: start;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--app-border-soft);
+  border-radius: 10px;
+  background: var(--subtle-bg);
   width: 100%;
   max-width: 100%;
+}
+
+.project-action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.project-action-group-core {
+  flex: 1 1 auto;
+}
+
+.project-action-group-secondary {
+  flex: 0 0 auto;
+}
+
+.project-action-group-label {
+  flex: 0 0 100%;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.project-action-group .ant-space {
+  row-gap: 8px;
 }
 
 @container project-detail (max-width: 1180px) {
@@ -5568,8 +5863,10 @@ button.app-status-bar-item:hover {
 
   .project-detail-actions {
     justify-content: flex-start;
-    justify-self: stretch;
-    width: 100%;
+  }
+
+  .project-action-group-secondary {
+    margin-left: auto;
   }
 }
 
@@ -5584,12 +5881,28 @@ button.app-status-bar-item:hover {
     gap: 8px;
   }
 
+  .project-action-group {
+    display: contents;
+  }
+
+  .project-action-group-label {
+    grid-column: 1 / -1;
+    margin-top: 2px;
+  }
+
+  .project-detail-actions .ant-space,
   .project-detail-actions .ant-space-item,
-  .project-detail-actions .ant-btn {
+  .project-detail-actions .ant-btn,
+  .project-detail-actions .ant-dropdown-trigger {
     width: 100%;
   }
 
-  .project-detail-actions .ant-btn {
+  .project-detail-actions .ant-space {
+    display: contents;
+  }
+
+  .project-detail-actions .ant-btn,
+  .project-detail-actions .ant-dropdown-trigger {
     margin-inline-start: 0;
   }
 
@@ -5618,6 +5931,16 @@ button.app-status-bar-item:hover {
 }
 
 @container project-detail (max-width: 420px) {
+  .project-detail-sticky-header {
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .project-detail-sticky-name {
+    max-width: calc(100vw - 120px);
+    font-size: 24px !important;
+  }
+
   .project-detail-actions {
     grid-template-columns: 1fr;
   }
@@ -5644,9 +5967,12 @@ button.app-status-bar-item:hover {
 }
 
 .project-git-task-entry-running,
-.project-git-task-entry-success,
 .project-git-task-entry-skipped {
   border-left-color: var(--primary);
+}
+
+.project-git-task-entry-success {
+  border-left-color: var(--success-text);
 }
 
 .project-git-task-entry-failed {
@@ -5697,7 +6023,7 @@ button.app-status-bar-item:hover {
   border-radius: 6px;
 }
 
-.project-git-task-output.is-error {
+.project-git-task-output .is-error-line {
   color: #cf1322;
 }
 
@@ -6153,6 +6479,8 @@ button.app-status-bar-item:hover {
   margin: 0;
 }
 
+.service-detail-tab > .ant-space-item > .service-detail-toolbar { margin-bottom: 0; }
+
 .service-env-key-cell,
 .service-env-value-cell {
   display: flex;
@@ -6460,10 +6788,18 @@ button.app-status-bar-item:hover {
 }
 
 .source-tree-table .ant-table-thead > tr > th {
-  padding-top: 8px !important;
-  padding-bottom: 8px !important;
+  height: 36px;
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+  color: var(--app-muted);
+  font-size: 12px;
+  font-weight: 500;
   border-bottom: 1px solid var(--table-border) !important;
   background: var(--table-header-bg) !important;
+}
+
+.source-tree-table .ant-table-thead > tr > th.commit-graph-column {
+  text-align: center;
 }
 
 .source-tree-table .ant-table-tbody > tr.ant-table-row > td {
@@ -6494,9 +6830,9 @@ button.app-status-bar-item:hover {
   gap: 10px;
   padding: 14px;
   margin-bottom: 16px;
-  border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+  border: 1px solid var(--app-border-soft);
   border-radius: 8px;
-  background: var(--ant-color-fill-quaternary, #fafafa);
+  background: var(--subtle-bg);
 }
 
 .source-tree-table .ant-table-tbody > tr.ant-table-row > td:not(.commit-graph-column) {
@@ -6579,8 +6915,86 @@ button.app-status-bar-item:hover {
   width: 100%;
 }
 
-.source-tree-toolbar h4 {
+.source-tree-toolbar {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--app-border-soft);
+  border-radius: 10px;
+  background: var(--subtle-bg);
+}
+
+.source-tree-toolbar-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.source-tree-toolbar-heading h4 {
   margin: 0 !important;
+}
+
+.source-tree-toolbar-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 20px;
+}
+
+.source-tree-control-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.source-tree-control-label {
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.source-tree-filter-group {
+  flex: 1 1 420px;
+}
+
+.source-tree-date-filter {
+  width: 150px;
+}
+
+@media (max-width: 760px) {
+  .source-tree-toolbar-groups {
+    display: grid;
+    gap: 12px;
+  }
+
+  .source-tree-control-group,
+  .source-tree-filter-group {
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  .source-tree-control-group > .ant-space {
+    flex: 1 1 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .source-tree-toolbar {
+    padding: 10px;
+  }
+
+  .source-tree-control-group > .ant-space {
+    width: 100%;
+  }
+
+  .source-tree-date-filter,
+  .source-tree-filter-group .git-filter {
+    width: 100%;
+  }
 }
 
 .commit-meta,
@@ -6606,10 +7020,10 @@ button.app-status-bar-item:hover {
   inset: 0;
   display: flex;
   align-items: stretch;
-  min-width: 42px;
+  min-width: 0;
   max-width: none;
   height: auto;
-  padding-left: 24px;
+  padding: 0;
   overflow: hidden;
 }
 
@@ -6650,8 +7064,7 @@ button.app-status-bar-item:hover {
 }
 
 .commit-graph-cell.is-working-tree .commit-graph-line,
-.commit-graph-cell.is-working-tree .commit-graph-parent-edge,
-.commit-expanded-graph-cell.is-working-tree .commit-graph-line {
+.commit-graph-cell.is-working-tree .commit-graph-parent-edge {
   opacity: 0.9;
 }
 
@@ -6673,30 +7086,14 @@ button.app-status-bar-item:hover {
 }
 
 .commit-expanded-detail-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  display: block;
   min-height: 100%;
   background: var(--table-expanded-bg);
 }
 
-.commit-expanded-graph-cell {
-  position: relative;
-  min-width: 0;
-  overflow: hidden;
-  background: var(--graph-column-bg);
-  box-shadow: inset -1px 0 0 var(--graph-column-border);
-}
-
-.commit-expanded-graph-svg {
-  display: block;
-  height: 100%;
-  margin-left: 24px;
-  overflow: visible;
-}
-
 .source-tree-table .commit-inline-detail {
   margin-top: 0;
-  padding: 14px 16px 16px 20px;
+  padding: 14px 16px 16px;
   border: 0;
   border-radius: 0;
   background: var(--table-expanded-bg);
@@ -6911,7 +7308,24 @@ button.app-status-bar-item:hover {
 
 .branch-drawer {
   display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+  height: 100%;
+}
+
+.branch-drawer-toolbar {
+  display: grid;
+  gap: 6px;
+}
+
+.branch-drawer-list-scroll {
+  display: grid;
+  align-content: start;
   gap: 16px;
+  min-height: 0;
+  overflow: auto;
+  padding: 2px 4px 12px 0;
 }
 
 .branch-drawer-section {
@@ -6946,6 +7360,24 @@ button.app-status-bar-item:hover {
   cursor: pointer;
 }
 
+.branch-drawer-locate {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.branch-drawer-locate:disabled {
+  cursor: wait;
+}
+
 .branch-drawer-item:hover,
 .branch-drawer-item.is-active {
   border-color: var(--primary);
@@ -6977,6 +7409,12 @@ button.app-status-bar-item:hover {
 
 .current-branch-row > td {
   background: var(--primary-surface);
+}
+
+.branch-locator-highlight > td {
+  background: color-mix(in srgb, var(--primary-surface) 72%, #ffd666) !important;
+  box-shadow: inset 0 0 0 2px var(--primary);
+  transition: background 180ms ease, box-shadow 180ms ease;
 }
 
 .diff-merged {
@@ -9227,74 +9665,15 @@ button.app-status-bar-item:hover {
 }
 
 .settings-layout {
-  display: grid;
-  grid-template-columns: minmax(250px, 292px) minmax(0, 1fr);
-  height: calc(100vh - var(--app-status-bar-height) - 150px);
-  min-height: 480px;
-  gap: 20px;
-  align-items: stretch;
-  overflow: hidden;
-}
-
-.app-shell-with-titlebar .settings-layout {
-  height: calc(100vh - var(--app-titlebar-height) - var(--app-status-bar-height) - 150px);
-}
-
-.settings-navigation {
-  position: relative;
-  top: auto;
-  display: grid;
-  gap: 18px;
-  min-width: 0;
+  /* The workspace (or configuration drawer) owns scrolling and accounts for
+     its header and status bar. Settings must follow their content height. */
+  height: auto;
   min-height: 0;
-  height: 100%;
-  padding: 16px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--subtle-bg);
-  scrollbar-gutter: stable;
+  overflow: visible;
 }
 
-.settings-navigation-heading,
-.settings-navigation-category,
-.settings-overview-section-heading {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
-.settings-navigation-heading {
-  padding: 2px 4px 10px;
-  border-bottom: 1px solid var(--app-border);
-}
-
-.settings-navigation-heading .ant-typography-secondary,
-.settings-navigation-category .ant-typography-secondary {
-  font-size: 11px;
-  line-height: 16px;
-}
-
-.settings-navigation-section {
-  display: grid;
-  gap: 8px;
-}
-
-.settings-navigation-category {
-  padding: 0 4px;
-}
-
-.settings-navigation-category > span:first-child {
-  color: var(--app-text);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 18px;
-}
-
-.settings-navigation-list {
-  display: grid;
-  gap: 4px;
+.settings-page-back {
+  margin-bottom: 8px;
 }
 
 .settings-entry-row {
@@ -9439,128 +9818,175 @@ button.app-status-bar-item:hover {
 .settings-main {
   min-width: 0;
   min-height: 0;
-  height: 100%;
+}
+
+.service-health-controls {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--subtle-bg);
+}
+
+.project-runtime-card > .ant-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.project-runtime-card > .ant-card-body > * { margin-block: 0; }
+.project-runtime-card > .ant-card-head .ant-card-head-wrapper { flex-wrap: wrap; gap: 12px; padding-block: 12px; }
+.project-runtime-card > .ant-card-head .ant-card-head-title { white-space: normal; }
+.project-runtime-card > .ant-card-head .ant-card-extra { margin-inline-start: 0; }
+.project-runtime-target > .ant-card-body { display: grid; gap: 12px; }
+.project-runtime-target > .ant-card-body > ul { margin: 0; padding-inline-start: 20px; }
+.project-runtime-target > .ant-card-body > .ant-btn { justify-self: start; max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
+
+/* A settings drawer owns its scroll area; viewport-sized nested settings
+   layouts otherwise hide their last actions behind the application chrome. */
+.configuration-drawer-root.ant-drawer,
+.service-detail-drawer-root.ant-drawer {
+  bottom: var(--app-status-bar-height, 24px);
+  height: auto;
+}
+
+.configuration-drawer .ant-drawer-body {
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
 
-.settings-overview-content {
+.ai-account-card-unified .ai-account-card-layout {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+}
+
+.codex-api-config-form {
   display: grid;
-  gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
 }
 
-.settings-overview-summary {
+.codex-api-config-form .ant-form-item { margin-bottom: 0; }
+.codex-api-endpoint { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.codex-api-endpoint .ant-typography { overflow-wrap: anywhere; }
+.codex-account-filters { margin-bottom: 16px; width: 100%; }
+.codex-account-filters .ant-select { min-width: 140px; }
+.cockpit-imported-quota { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border-color, #e5e7eb); }
+#codex-account-management .ant-card-head-wrapper { flex-wrap: wrap; gap: 8px; padding-block: 8px; }
+#codex-account-management .ant-card-head-title { overflow: visible; white-space: normal; }
+#codex-account-management .ant-card-extra { margin-inline-start: 0; }
+.configuration-drawer .workspace-section { padding: 0; min-width: 0; }
+.configuration-drawer .settings-module-header { flex-wrap: wrap; }
+
+.settings-sidebar .sidebar-inner {
+  padding-bottom: var(--app-status-bar-height);
+}
+
+.settings-sidebar-navigation {
   display: grid;
-  grid-template-columns: 42px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 14px;
-  padding: 18px 20px;
-  border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--panel-bg);
-  box-shadow: var(--app-shadow);
+  gap: 18px;
+  height: 100%;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
-.settings-overview-summary-icon {
+.settings-sidebar-back {
+  justify-self: start;
+  color: var(--app-muted);
+  padding-inline: 4px;
+}
+
+.settings-sidebar-back:hover,
+.settings-sidebar-back:focus-visible {
+  color: var(--app-text) !important;
+  background: var(--table-row-hover-bg) !important;
+}
+
+.settings-sidebar-navigation nav {
   display: grid;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  font-size: 20px;
+  gap: 18px;
 }
 
-.settings-overview-summary-icon.is-ready {
-  color: var(--success-text);
-  background: color-mix(in srgb, var(--success-border) 12%, var(--panel-bg));
-}
-
-.settings-overview-summary-icon.is-attention {
-  color: var(--warning-text);
-  background: var(--warning-soft-bg);
-}
-
-.settings-overview-summary-copy {
+.settings-sidebar-heading,
+.settings-sidebar-category {
   display: grid;
   gap: 3px;
   min-width: 0;
 }
 
-.settings-overview-summary-copy h3,
-.settings-overview-section-heading h4 {
-  margin: 0;
-}
-
-.settings-overview-summary-copy h3 {
-  font-size: 18px;
-  line-height: 24px;
-}
-
-.settings-overview-summary-metrics {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  color: var(--app-muted);
+.settings-sidebar-heading .ant-typography-secondary,
+.settings-sidebar-category .ant-typography-secondary {
   font-size: 11px;
-  white-space: nowrap;
+  line-height: 16px;
 }
 
-.settings-overview-summary-metrics span {
+.settings-sidebar-section {
   display: grid;
-  gap: 1px;
-  text-align: right;
-}
-
-.settings-overview-summary-metrics strong {
-  color: var(--app-text);
-  font-size: 16px;
-  line-height: 20px;
-}
-
-.settings-overview-attention {
-  display: grid;
-  gap: 12px;
-  padding: 20px;
-  border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--panel-bg);
-  box-shadow: var(--app-shadow);
-}
-
-.settings-overview-section-heading {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-}
-
-.settings-overview-section-heading h4 {
-  font-size: 15px;
-  line-height: 22px;
-}
-
-.settings-overview-entry-list {
-  display: grid;
-  gap: 6px;
-}
-
-.settings-overview-entry-list .settings-entry-row {
-  border-color: var(--app-border-soft);
-  background: var(--subtle-bg);
-}
-
-.settings-overview-entry-list .settings-entry-row:hover,
-.settings-overview-entry-list .settings-entry-row:focus-visible {
-  background: color-mix(in srgb, var(--primary) 7%, var(--panel-bg));
-}
-
-.settings-overview-empty {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  min-height: 64px;
+}
+
+.settings-sidebar-category {
   padding: 0 4px;
-  color: var(--success-text);
+}
+
+.settings-sidebar-category > span:first-child {
+  color: var(--app-text);
   font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.settings-sidebar-list {
+  display: grid;
+  gap: 4px;
+}
+
+.settings-sidebar-entry {
+  grid-template-columns: 32px minmax(0, 1fr) 14px;
+}
+
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-navigation {
+  gap: 8px;
+  padding: 12px 8px;
+}
+
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-back {
+  justify-self: center;
+  width: 40px;
+  padding-inline: 0;
+}
+
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-back-label,
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-heading,
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-category,
+.sidebar.ant-layout-sider-collapsed .settings-entry-copy,
+.sidebar.ant-layout-sider-collapsed .settings-entry-arrow {
+  display: none;
+}
+
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-navigation nav {
+  gap: 8px;
+}
+
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-section {
+  gap: 4px;
+}
+
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-list {
+  gap: 4px;
+}
+
+.sidebar.ant-layout-sider-collapsed .settings-sidebar-entry {
+  grid-template-columns: 32px;
+  justify-content: center;
+  min-height: 40px;
+  padding: 4px;
 }
 
 .settings-category-list,
@@ -9591,7 +10017,7 @@ button.app-status-bar-item:hover {
 }
 
 .settings-module-alert {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .settings-submodule-grid {
@@ -10742,6 +11168,11 @@ button.app-status-bar-item:hover {
   margin: 0 0 4px !important;
 }
 
+.project-git-watch-control {
+  flex: 0 0 auto;
+  padding-top: 2px;
+}
+
 .project-log-repository-select,
 .settings-repository-select {
   width: 280px;
@@ -10759,6 +11190,35 @@ button.app-status-bar-item:hover {
 
 .git-action-repository-select {
   width: 260px;
+}
+
+.git-push-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.git-push-fields > label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.git-push-fields .ant-select,
+.git-push-fields .ant-input {
+  width: 100%;
+}
+
+.git-push-all-refs-summary {
+  display: grid;
+  grid-column: span 2;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--primary-border-soft);
+  border-radius: 8px;
+  background: var(--primary-surface);
 }
 
 .release-publish-modal {
@@ -11059,6 +11519,22 @@ button.app-status-bar-item:hover {
   width: 100%;
 }
 
+.git-operation-compact .git-push-remote-select {
+  flex: 0 1 320px;
+  width: 320px;
+  min-width: 0;
+}
+
+.git-operation-compact .git-push-remote-select + .ant-input {
+  flex: 1 1 0;
+  width: auto;
+}
+
+.git-push-remote-select-popup.ant-select-dropdown {
+  width: min(320px, calc(100vw - 48px)) !important;
+  min-width: 0;
+}
+
 .git-operation-compact .ant-input {
   min-width: 0;
 }
@@ -11304,9 +11780,36 @@ button.app-status-bar-item:hover {
   margin: 30px 0;
 }
 
+.data-table-scroll {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.data-table-scroll .ant-table-thead > tr > th {
+  white-space: nowrap;
+}
+
 .table-text {
   display: block;
+  min-width: 0;
   max-width: 100%;
+}
+
+.table-label-with-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.table-label-with-tags > .ant-tag {
+  flex: none;
+  margin-inline-end: 0;
+}
+
+.repository-identity-cell {
+  display: grid;
+  gap: 2px;
 }
 
 .directory-input {
@@ -11338,6 +11841,15 @@ button.app-status-bar-item:hover {
   min-width: 0;
   height: 100vh;
   background: var(--app-bg);
+}
+
+.project-window-shell {
+  min-height: 100vh;
+  background: var(--app-bg);
+}
+
+.project-window-content {
+  min-height: 100vh;
 }
 
 .app-shell-with-titlebar .app-main {
@@ -13471,14 +13983,12 @@ button.app-status-bar-item:hover {
   }
 
   .settings-layout {
-    grid-template-columns: 1fr;
     height: auto;
     min-height: 0;
     overflow: visible;
   }
 
-  .settings-navigation {
-    position: static;
+  .settings-sidebar-navigation {
     height: auto;
     overflow: visible;
     scrollbar-gutter: auto;
@@ -13488,25 +13998,6 @@ button.app-status-bar-item:hover {
     height: auto;
     overflow: visible;
     scrollbar-gutter: auto;
-  }
-
-  .settings-navigation-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .settings-overview-summary {
-    grid-template-columns: 42px minmax(0, 1fr);
-  }
-
-  .settings-overview-summary-metrics {
-    grid-column: 1 / -1;
-    justify-content: flex-start;
-    padding-top: 4px;
-    border-top: 1px solid var(--app-border);
-  }
-
-  .settings-overview-summary-metrics span {
-    text-align: left;
   }
 
   .settings-entry-row {
@@ -13601,10 +14092,6 @@ button.app-status-bar-item:hover {
 }
 
 @media (max-width: 620px) {
-  .settings-navigation-list {
-    grid-template-columns: 1fr;
-  }
-
   .settings-entry-row {
     grid-template-columns: 32px minmax(0, 1fr) 14px;
   }
@@ -13620,19 +14107,91 @@ button.app-status-bar-item:hover {
     grid-row: 1 / span 2;
   }
 
-  .settings-overview-summary,
-  .settings-overview-attention {
-    padding: 16px;
-  }
-
-  .settings-overview-summary-metrics {
-    gap: 12px;
-  }
 }
 
 /* Codex project monitor: the monitoring surface is the default view; conversations remain one click away. */
 .codex-session-shell.is-monitor {
   grid-template-columns: 250px minmax(0, 1fr);
+}
+
+.codex-session-shell.is-embedded {
+  min-height: 680px;
+  height: min(820px, calc(100vh - 230px));
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+}
+
+.ai-codex-tabs {
+  margin-top: 10px;
+}
+
+.ai-codex-workspace-shell {
+  max-width: none;
+}
+
+.codex-session-shell.is-embedded .codex-session-projects {
+  padding-top: 18px;
+}
+
+.codex-project-management-toolbar {
+  position: sticky;
+  top: -28px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 -2px 18px;
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-bg);
+}
+
+.codex-project-management-heading {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.codex-project-management-heading .ant-typography-secondary {
+  font-size: 12px;
+}
+
+.codex-project-session-empty {
+  display: grid;
+  gap: 28px;
+  min-height: 320px;
+  place-content: center;
+  padding: 32px;
+  text-align: center;
+}
+
+.codex-project-session-empty h4 {
+  margin-bottom: 8px;
+}
+
+.codex-project-session-metrics {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.codex-project-session-metrics span {
+  display: grid;
+  gap: 3px;
+  min-width: 120px;
+  padding: 12px;
+  color: var(--app-muted);
+  font-size: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--panel-bg);
+}
+
+.codex-project-session-metrics strong {
+  color: var(--app-text);
+  font-size: 20px;
 }
 
 .codex-monitor-main {
@@ -14661,9 +15220,9 @@ button.app-status-bar-item:hover {
   margin-bottom: 12px;
   color: var(--app-muted, #667085);
   font-size: 13px;
-  border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+  border: 1px solid var(--app-border-soft);
   border-radius: 8px;
-  background: var(--ant-color-fill-quaternary, #fafafa);
+  background: var(--subtle-bg);
 }
 
 .codex-work-summary b {
@@ -14674,18 +15233,18 @@ button.app-status-bar-item:hover {
 
 .codex-work-project-list {
   overflow: hidden;
-  border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+  border: 1px solid var(--app-border-soft);
   border-radius: 10px;
 }
 
 .codex-work-project + .codex-work-project {
-  border-top: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+  border-top: 1px solid var(--app-border-soft);
 }
 
 .codex-work-project-heading {
   min-height: 46px;
   padding: 0 14px;
-  background: var(--ant-color-fill-quaternary, #fafafa);
+  background: var(--subtle-bg);
 }
 
 .codex-work-project-path {
@@ -14809,3 +15368,24 @@ button.app-status-bar-item:hover {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Git topology: a shared horizontal canvas with accessible width controls. */
+.git-graph-resize { position:absolute;right:-5px;top:0;bottom:0;width:10px;padding:0;border:0;background:transparent;cursor:col-resize;touch-action:none;z-index:3; }
+.git-graph-resize:hover,.git-graph-resize:focus-visible,.git-graph-resize.is-dragging { background:color-mix(in srgb,var(--app-primary,#2563eb) 25%,transparent);outline:0; }
+.git-graph-scroll-frame { min-width:0;max-width:100%; }
+.git-graph-top-scroll { overflow-x:auto;overflow-y:hidden;height:14px;min-width:0;max-width:100%;margin:0 0 6px;scrollbar-width:thin;border-radius:4px;background:var(--subtle-bg); }
+.git-graph-top-scroll[hidden] { display:none; }
+.git-graph-node { position:absolute;transform:translate(-50%,-50%);width:22px;height:22px;border:0;border-radius:50%;background:transparent;padding:0;cursor:pointer; }
+.git-graph-node:focus-visible { outline:2px solid var(--primary-color,#2563eb);outline-offset:2px; }
+.commit-graph-cell.is-related .commit-graph-dot { stroke:var(--app-primary,#2563eb);stroke-width:3;filter:drop-shadow(0 0 3px color-mix(in srgb,var(--app-primary,#2563eb) 45%,transparent)); }
+.commit-graph-cell.is-origin .commit-graph-parent-edge,.commit-graph-line.is-parent-connection { stroke-width:3;opacity:1; }
+.git-graph-related-row .source-tree-hash { border-color:var(--primary-border); }
+.commit-graph-boundary { fill:none;stroke-dasharray:3 3;stroke-width:1.5;opacity:.7; }
+.git-graph-boundary-label { position:absolute;right:5px;font:inherit;font-size:9px;line-height:16px;color:var(--app-muted);padding:0 3px;border:0;border-radius:3px;background:var(--graph-column-bg);cursor:pointer; }
+.git-parent-relations { display:flex;flex-direction:column;gap:10px;width:min(430px,72vw);max-height:60vh;overflow:auto; }
+.git-parent-relations > code,.git-parent-row code { font-size:11px;overflow-wrap:anywhere;white-space:normal; }.git-parent-relations > p { margin:0;font-size:12px;overflow-wrap:anywhere; }
+.git-parent-row { display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:8px;border-top:1px solid var(--app-border-soft); }.git-parent-row > div { display:flex;flex-direction:column;gap:3px;min-width:0; }.git-parent-row > span,.git-parent-row small { color:var(--app-muted);font-size:11px; }.git-parent-row > span,.git-parent-row > button { flex:none; }
+.git-parent-actions,.git-focus-commit-meta { display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px; }.git-focus-commit-meta { padding:12px 16px;border-bottom:1px solid var(--app-border-soft);font-size:12px; }.git-focus-commit-meta > .ant-typography { max-width:100%;overflow-wrap:anywhere; }
+.git-graph-filter-context { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin:0 0 10px;color:var(--app-muted);font-size:11px; }.git-graph-filter-context .ant-btn { font-size:11px;height:auto;padding:0; }
+
+.git-graph-tip-anchor { position:absolute;width:1px;height:1px;pointer-events:none; }

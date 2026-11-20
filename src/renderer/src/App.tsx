@@ -1,3 +1,8 @@
+import { CommitGraphCell, GitGraphHeader, GitGraphScroll, GitParentRelations, useGitGraphLayout } from './git-graph-controls'
+import { message } from './app-message'
+import { configurationTargets, type ConfigurationRequest } from './configuration-guidance'
+import { openConfiguration, registerConfigurationNavigator } from './configuration-navigation'
+import { railwayOAuthRedirectUri } from '../../shared/railway-oauth'
 import {
   Alert,
   AutoComplete,
@@ -17,6 +22,7 @@ import {
   Input,
   InputNumber,
   Layout,
+  List,
   Menu,
   Modal,
   Popconfirm,
@@ -28,14 +34,13 @@ import {
   Spin,
   Statistic,
   Switch,
-  Table,
   Tabs,
   Tag,
   Tooltip,
-  Typography,
-  message
+  Typography
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
+import { DataTable as Table, TableText } from './data-table'
 import {
   BranchesOutlined,
   ArrowRightOutlined,
@@ -54,17 +59,19 @@ import {
   DownloadOutlined,
   EditOutlined,
   ArrowLeftOutlined,
+  ExportOutlined,
   FileTextOutlined,
   FileExcelOutlined,
   FolderOpenOutlined,
   GithubOutlined,
-  HistoryOutlined,
   InfoCircleOutlined,
   KeyOutlined,
   LinkOutlined,
   LineChartOutlined,
   LockOutlined,
   DockerOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   MoreOutlined,
   MoonOutlined,
   PlusOutlined,
@@ -86,19 +93,34 @@ import {
   UserAddOutlined
 } from '@ant-design/icons'
 import ReactECharts from 'echarts-for-react'
-import { useEffect, useMemo, useRef, useState, type UIEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from 'react'
 import type { MenuProps } from 'antd'
 import type { FormInstance } from 'antd/es/form'
 import forgedeskLogoUrl from './assets/forgedesk-logo.svg'
 import { AI_CODING_ASSISTANT_NAME } from './ai-coding-assistant'
+import { WorkspaceShell } from './workspace-shell'
+import { WorkspaceTerminalPanel } from './workspace-terminal-panel'
+import { ProjectDirectory } from './project-directory'
+import { QuickBuildPanel } from './quick-build-panel'
+import { WorkspaceVisibilityProvider, useWorkspaceVisible } from './workspace-visibility'
+import { sameWorkspaceValue } from './workspace-snapshot'
+import type { DirectoryController } from './project-directory-model'
+import { useShallow } from 'zustand/react/shallow'
+import { useWorkspaceNavigation } from './use-workspace-navigation'
+import { DirectoryLanding, ProgressOverview, RepositoryDirectory } from './workspace-pages'
+import { RepositoryHistoryFilters, RepositoryWorkspaceHeader } from './repository-workspace-header'
+import { getRepositoryView } from './repository-workspace-view'
+import { ProjectRuntimePanel } from './project-runtime-panel'
+import { ProjectOperationsPanel, type OperationsView } from './project-operations-panel'
+import { ServiceHealthControls } from './service-health-controls'
+import { domainHealth } from './project-operations-view'
+import { domainHealthStaleMs, isOperationsStale } from '../../shared/project-operations'
+import { GLOBAL_DIRECTORY, TOOL_DIRECTORY, SETTINGS_DIRECTORY, findDirectory, globalPage, legacyRoute, projectPage, routeLabel, workspaceLayoutKey, type AppRoute, type ProjectRoute } from './workspace-navigation'
 import type {
   AppRuntimeInfo,
   AiProjectResourceLink,
   AiSettingsView,
   AiRuntimeStatus,
-  CodexAccountRegistryView,
-  CodexApiServiceView,
-  CodexUncommittedAlert,
   AiConflictSuggestion,
   CliEnvironmentIssue,
   CliEnvironmentRepairResult,
@@ -115,6 +137,7 @@ import type {
   DeploymentApprovalHistory,
   GitCommandResult,
   GitBranchSwitchInput,
+  GitBranchPruneResult,
   GitConflictFile,
   GitCommit,
   GitCommitDiff,
@@ -198,11 +221,12 @@ import {
   type AppNavigationItem,
   type AppNavigationKey
 } from './app-navigation'
+import { createAppTitlebarBreadcrumbs, type AppTitlebarProjectLocation } from './app-titlebar-breadcrumb'
 import { AiChatPanel } from './ai-chat-panel'
-import { AiToolsPanel } from './ai-tools-panel'
+import { AiToolsPanel, type CodexWorkspaceTarget } from './ai-tools-panel'
+import { CodexSessionManagerPanel } from './codex-session-manager-panel'
 import { CodexProjectBindingSettings } from './codex-project-binding-settings'
 import { CodexWorkPanel } from './codex-work-panel'
-import { CodexSessionManagerPanel } from './codex-session-manager-panel'
 import { DataSourcePanel } from './data-source-panel'
 import { DockerPanel } from './docker-panel'
 import { LarkBitableGantt } from './lark-bitable-gantt'
@@ -259,15 +283,20 @@ import {
 import {
   PUSH_ALL_REMOTES_VALUE,
   canCommitSelection,
-  canPushSelection,
+  canPushAllLocalRefsSelection,
+  canPushBranchSelection,
   createPushRemoteOptions,
+  getDefaultPushRemoteSelection,
   getCurrentBranchName,
   getPushableTargets,
   hasProjectCommittableChanges,
   hasProjectPushableTargets,
+  mergeRepositoryPushTarget,
   mergeRepositoryWorkspaceStatus,
+  normalizePushRemoteSelection,
   resolveSelectedPushRemoteNames
 } from './git-action-state'
+import { hasRunningProjectGitTask, updateRunningProjectGitTasks, type RunningProjectGitTask } from './project-git-task-state'
 import { createGitErrorGuidance, type GitErrorGuidance } from './git-error-guidance'
 import {
   DEFAULT_PASSWORD_GROUP_KEYS,
@@ -288,17 +317,17 @@ import {
   createGraphRows,
   currentBranchRefColor,
   defaultGitLogRefreshPreferences,
-  gitLogMaxLoadedCommitBounds,
+  filterBranchGroups,
+  countBranchGroupItems,
+  findCommitIndexByHash,
+  gitLogMaxLoadedCommitOptions,
   gitLogRefreshIntervalBounds,
   gitLogRefreshPreferenceChangedEvent,
   gitLogRefreshPreferenceStorageKey,
-  gitLogScrollLoadBatchSize,
+  gitLogScrollPrefetchCommitCount,
   getWorkspaceFileChangeStatus,
   getCommitAuthorDisplay,
   getCommitAuthorFilterValue,
-  getGraphCellBottomLaneIndexes,
-  getGitGraphColumnWidth,
-  getGraphLaneColor,
   isWorkingTreeCommit,
   mergeGitLogCommitWindow,
   normalizeGitLogRefreshPreferences,
@@ -307,7 +336,6 @@ import {
   groupCommitRefs,
   getRepositoryDefaultPushTarget,
   prependWorkingTreeCommit,
-  gitGraphLaneWidth,
   workingTreeCommitHash,
   type BranchColoredGitGraphRow,
   type GitLogRefreshPreferences
@@ -324,7 +352,7 @@ import {
   type ProjectDetailTabAvailability,
   type ProjectDetailTabKey
 } from './project-detail-view'
-import { createQuickBuildCompletionPrompt } from './quick-build-view'
+import { createQuickBuildCompletionPrompt, shouldSelectQuickBuildDirectory } from './quick-build-view'
 import {
   closeProjectSettingsModule,
   createInitialProjectSettingsView,
@@ -373,11 +401,10 @@ import {
   type SystemLogEntry,
   type SystemLogLevel
 } from './service-deployments-view'
-import { getServiceProviderGuide, type ServiceProviderGuideProvider } from './service-config-guide'
+import { getServiceProviderGuide } from './service-config-guide'
 import {
   createRailwayProjectEnvironmentGroups,
   createServiceDetailSummary,
-  createServiceProviderOverview,
   createServiceProviderSections,
   getServiceEnvironmentLogActions,
   getMonitorableServiceDomains,
@@ -390,11 +417,18 @@ import {
 } from './service-monitor-view'
 import { createEmptySshConfigEntry, parseSshConfigEntries, serializeSshConfigEntries, type SshConfigEntry } from './ssh-config-model'
 import { useForgeDeskStore } from './store'
-import { getProjectRepositoriesForDisplay, sortProjectsForDisplay } from './project-list-view'
+import {
+  createProjectListGroupFilterOptions,
+  filterProjectsByGroup,
+  getProjectRepositoriesForDisplay,
+  sortProjectsByGroupForDisplay,
+  type ProjectListGroupFilter
+} from './project-list-view'
 import { TerminalWorkspace } from './terminal-panel'
 import type { TerminalOpenRequest } from './terminal-panel-events'
 import { TerminalRemoteShortcuts } from './terminal-remote-shortcuts'
-import { ManagedTaskPanel as TaskListPanel } from './managed-task-panel'
+import { TaskWorkspacePanel as TaskListPanel } from './task-workspace-panel'
+import { ProjectTasksPanel } from './project-tasks-panel'
 import { OverviewDashboard } from './overview-dashboard'
 import { MarketNewsDashboard } from './market-news-dashboard'
 import { SystemMonitorPanel } from './system-monitor-panel'
@@ -410,6 +444,8 @@ import { appModeChangedEvent, isFullAppMode, readStoredAppMode, writeStoredAppMo
 import { AppModeSwitcher } from './app-mode-switcher'
 import { ModuleBackButton } from './module-navigation'
 import { countRunningProjectGitTaskLogs, filterProjectGitTaskLogs, getProjectGitTaskStatusMeta } from './project-git-task-log-view'
+import { isProjectGitTaskErrorLine } from './project-git-task-output'
+import { readStoredProjectGitWatchEnabled, writeStoredProjectGitWatchEnabled } from './project-git-watch-preferences'
 import type { ResolvedTheme, ThemePreference } from './app-theme'
 
 type ImportForm = {
@@ -445,7 +481,6 @@ type SshPassphraseForm = {
 }
 
 type SettingsModuleKey =
-  | 'overview'
   | 'appearance'
   | 'git'
   | 'github'
@@ -461,7 +496,7 @@ type SettingsModuleKey =
   | 'updates'
   | 'log-refresh'
   | 'menu-bar'
-type SettingsOverviewModuleKey = Exclude<SettingsModuleKey, 'overview'>
+type SettingsOverviewModuleKey = SettingsModuleKey
 type SettingsCategoryKey = 'system' | 'development' | 'integrations' | 'maintenance'
 type SettingsStatusKind = 'loading' | 'not-configured' | 'saved' | 'verified' | 'attention' | 'error' | 'disabled'
 type SettingsModuleStatus = {
@@ -485,6 +520,12 @@ type SettingsOverviewCategory = {
   description: string
   key: SettingsCategoryKey
   keys: SettingsOverviewModuleKey[]
+}
+
+type SettingsSidebarProps = {
+  activeModule: SettingsModuleKey
+  onSelectModule: (module: SettingsModuleKey) => void
+  onBack: () => void
 }
 
 const settingsOverviewCategories: SettingsOverviewCategory[] = [
@@ -614,6 +655,61 @@ const settingsModuleDefinitions: SettingsModuleDefinition[] = [
     icon: <DownloadOutlined />
   }
 ]
+
+function SettingsSidebar({ activeModule, onSelectModule, onBack }: SettingsSidebarProps): JSX.Element {
+  return (
+    <div className="settings-sidebar-navigation" aria-label="设置分类">
+      <Button
+        className="settings-sidebar-back"
+        type="text"
+        icon={<ArrowLeftOutlined />}
+        onClick={onBack}
+        aria-label="返回控制台"
+        title="返回控制台"
+      >
+        <span className="settings-sidebar-back-label">返回控制台</span>
+      </Button>
+      <div className="settings-sidebar-heading">
+        <Typography.Text strong>设置分类</Typography.Text>
+        <Typography.Text type="secondary">选择一个模块管理配置</Typography.Text>
+      </div>
+      <nav>
+        {settingsOverviewCategories.map((category) => (
+          <section className="settings-sidebar-section" key={category.key}>
+            <div className="settings-sidebar-category">
+              <span>{category.title}</span>
+              <Typography.Text type="secondary">{category.description}</Typography.Text>
+            </div>
+            <div className="settings-sidebar-list">
+              {category.keys.map((key) => {
+                const module = settingsModuleDefinitions.find((definition) => definition.key === key)
+                const isActive = activeModule === key
+
+                return module ? (
+                  <button
+                    className={`settings-entry-row settings-sidebar-entry${isActive ? ' is-active' : ''}`}
+                    key={module.key}
+                    type="button"
+                    title={module.title}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => onSelectModule(module.key)}
+                  >
+                    <span className="settings-entry-icon">{module.icon}</span>
+                    <span className="settings-entry-copy">
+                      <span className="settings-entry-title">{module.title}</span>
+                      <span className="settings-entry-description">{module.description}</span>
+                    </span>
+                    <ArrowRightOutlined className="settings-entry-arrow" />
+                  </button>
+                ) : null
+              })}
+            </div>
+          </section>
+        ))}
+      </nav>
+    </div>
+  )
+}
 
 type AppProps = {
   themePreference: ThemePreference
@@ -806,6 +902,8 @@ type RepositoryRemoteForm = {
 }
 
 type ServiceConnectionForm = {
+  authMethod?: 'token' | 'oauth'
+  clientId?: string
   provider: ServiceProviderType
   name: string
   token?: string
@@ -825,11 +923,6 @@ type ProjectServiceForm = {
   healthPath: string
   enabled: boolean
   domainsText?: string
-}
-
-type ProjectServiceBindingForm = {
-  serviceId: string
-  repositoryId?: string
 }
 
 type ServiceExternalProjectAliasForm = {
@@ -879,9 +972,14 @@ type QuickBuildState = {
   stderr?: string
   updatedAt?: string
   message?: string
+  architecture?: string
+  artifactPath?: string
+  elapsedMs?: number
+  reused?: boolean
+  stages?: QuickBuildTask['stages']
 }
 
-const quickBuildCommand = 'pnpm package:mac:legacy'
+const quickBuildCommand = 'pnpm build:quick'
 
 function createInitialQuickBuildState(): QuickBuildState {
   return {
@@ -949,7 +1047,8 @@ function createQuickBuildStateFromTask(task: QuickBuildTask | null, fallbackCwd 
     stderr: task.stderr,
     stdout: task.stdout,
     taskId: task.id,
-    updatedAt: task.updatedAt
+    updatedAt: task.updatedAt,
+    architecture: task.architecture, artifactPath: task.artifactPath, elapsedMs: task.elapsedMs, reused: task.reused, stages: task.stages
   }
 }
 
@@ -1074,21 +1173,13 @@ function RepositoryIdentityCell({ repository }: { repository: Pick<Repository, '
   const email = repository.effectiveUserEmail || '未配置'
 
   return (
-    <Space direction="vertical" size={2}>
-      <Space size={6}>
+    <div className="repository-identity-cell">
+      <div className="table-label-with-tags">
         <Tag color={mode.color}>{mode.label}</Tag>
-        <Typography.Text strong>{name}</Typography.Text>
-      </Space>
-      <Typography.Text type="secondary">{email}</Typography.Text>
-    </Space>
-  )
-}
-
-function TableText({ value }: { value: string }): JSX.Element {
-  return (
-    <Typography.Text className="table-text" ellipsis={{ tooltip: value }}>
-      {value}
-    </Typography.Text>
+        <TableText value={name} strong />
+      </div>
+      <TableText value={email} type="secondary" />
+    </div>
   )
 }
 
@@ -1192,45 +1283,6 @@ function parseServiceDomainsText(value = ''): Array<{ domain: string; enabled: b
 
 function formatServiceDomainsText(domains: ProjectServiceDomain[]): string {
   return domains.map((domain) => domain.domain).join('\n')
-}
-
-function ServiceProviderGuidePanel({ provider }: { provider: ServiceProviderGuideProvider }): JSX.Element {
-  const guide = getServiceProviderGuide(provider)
-
-  return (
-    <div className="service-guide-box">
-      <div className="service-guide-heading">
-        <Space direction="vertical" size={2}>
-          <Space size={6} wrap>
-            <Tag>{guide.title}</Tag>
-            <Typography.Text strong>{guide.title} 配置入口</Typography.Text>
-          </Space>
-          <Typography.Text type="secondary">Token 保存后只显示已配置，不会展示明文。</Typography.Text>
-        </Space>
-        <Space wrap size={8} className="service-guide-actions">
-          <Button size="small" icon={<LinkOutlined />} href={guide.primaryTokenUrl} target="_blank" rel="noreferrer">
-            Token 页面
-          </Button>
-          {guide.projectTokenDocsUrl ? (
-            <Button size="small" href={guide.projectTokenDocsUrl} target="_blank" rel="noreferrer">
-              Project Token
-            </Button>
-          ) : null}
-          <Button size="small" href={guide.dashboardUrl} target="_blank" rel="noreferrer">
-            控制台
-          </Button>
-          <Button size="small" href={guide.docsUrl} target="_blank" rel="noreferrer">
-            API 文档
-          </Button>
-        </Space>
-      </div>
-      <ol className="service-guide-steps">
-        {guide.steps.map((step) => (
-          <li key={step}>{step}</li>
-        ))}
-      </ol>
-    </div>
-  )
 }
 
 function formatShortCommit(commitHash: string): string {
@@ -1355,7 +1407,7 @@ function SystemLogDrawer({
                   </div>
                   <div className="system-log-item-body">
                     <Typography.Text strong>{log.title}</Typography.Text>
-                    <Typography.Text className="system-log-message" copyable={{ text: formatSystemLogCopyText(log) }}>
+                    <Typography.Text className="system-log-message" style={{ whiteSpace: 'pre-wrap' }} copyable={{ text: formatSystemLogCopyText(log) }}>
                       {log.message}
                     </Typography.Text>
                   </div>
@@ -1383,6 +1435,8 @@ function AppStatusBar({
   quickBuildTooltip,
   versionLabel,
   onQuickBuild,
+  onInspectQuickBuild,
+  onForceQuickBuild,
   onOpenLogs,
   onOpenSystemMonitor,
   onOpenProjectGitTasks,
@@ -1402,6 +1456,8 @@ function AppStatusBar({
   quickBuildTooltip: JSX.Element
   versionLabel: string
   onQuickBuild: () => void
+  onInspectQuickBuild: () => void
+  onForceQuickBuild: () => void
   onOpenLogs: () => void
   onOpenSystemMonitor: () => void
   onOpenProjectGitTasks: () => void
@@ -1437,13 +1493,21 @@ function AppStatusBar({
       <span className="app-status-bar-spacer" />
       <AppSystemMonitorStatus appMode={appMode} onOpenSystemMonitor={onOpenSystemMonitor} />
       {showQuickBuildButton ? (
-        <Tooltip title={quickBuildTooltip} placement="topRight">
+        <>
+        <Dropdown trigger={['contextMenu']} menu={{ items: [{ key: 'details', label: '阶段与耗时' }, { key: 'force', label: '强制完整重建', disabled: quickBuildState.status === 'running' }], onClick: ({key}) => key === 'force' ? onForceQuickBuild() : onInspectQuickBuild() }}><Tooltip title={quickBuildTooltip} placement="topRight">
           <button type="button" className={`app-status-bar-item app-status-bar-quick-build is-${quickBuildState.status}`} onClick={onQuickBuild}>
             <ThunderboltOutlined />
             <span>快速构建</span>
             <span className={`quick-build-status-dot is-${quickBuildState.status}`} />
           </button>
+        </Tooltip></Dropdown>
+        <Tooltip title="查看详细编译日志、标准输出和错误输出" placement="topRight">
+          <button type="button" className="app-status-bar-item app-status-bar-build-log" aria-label="查看构建日志" onClick={onInspectQuickBuild}>
+            <FileTextOutlined />
+            <span>构建日志</span>
+          </button>
         </Tooltip>
+        </>
       ) : null}
       {chromePreferences.codexStatus === 'bottom' ? <CodexStatusControl placement="bottom" onOpenCodex={onOpenCodex} onOpenCodexMonitor={onOpenCodexMonitor} onOpenForgeProject={onOpenForgeProject} /> : null}
       {chromePreferences.appModeSwitcher === 'bottom' ? <AppModeSwitcher mode={appMode} onChange={onAppModeChange} /> : null}
@@ -1555,10 +1619,6 @@ function getProjectRemoteAlignmentStats(repositories: Repository[]): {
   )
 }
 
-const graphRowHeight = 46
-const graphRowMiddle = graphRowHeight / 2
-const graphLineOverflow = 2
-const graphCurveOffset = 12
 type RepositoryLogCommit = GitCommit & {
   isWorkingTreeCommit?: boolean
   worktreeFiles?: GitCommitFileChange[]
@@ -1570,147 +1630,6 @@ const commitLifecycleStatusMeta: Record<CommitLifecycleStatus, { label: string; 
   'test-passed': { label: '测试通过', color: 'success' },
   'test-failed': { label: '测试不通过', color: 'error' },
   online: { label: '已上线', color: 'purple' }
-}
-
-function createGraphParentPath({
-  fromX,
-  toX
-}: {
-  fromX: number
-  toX: number
-}): string {
-  if (fromX === toX) {
-    return `M ${fromX} ${graphRowMiddle} L ${toX} ${graphRowHeight + graphLineOverflow}`
-  }
-
-  return [
-    `M ${fromX} ${graphRowMiddle}`,
-    `C ${fromX} ${graphRowMiddle + graphCurveOffset}`,
-    `${toX} ${graphRowHeight - graphCurveOffset}`,
-    `${toX} ${graphRowHeight + graphLineOverflow}`
-  ].join(' ')
-}
-
-function CommitGraphCell({ commit }: { commit: BranchColoredGitGraphRow<RepositoryLogCommit> }): JSX.Element {
-  const isMerge = commit.parentHashes.length > 1
-  const isWorkingTree = isWorkingTreeCommit(commit)
-  const graphCellBottomLaneIndexes = getGraphCellBottomLaneIndexes(commit)
-  const graphCellBottomLaneIndexSet = new Set(graphCellBottomLaneIndexes)
-  const graphCellSideContinuationLaneIndexes = commit.graphBottomLaneIndexes.filter((laneIndex) => !graphCellBottomLaneIndexSet.has(laneIndex))
-  const allLaneIndexes = [
-    commit.graphLaneIndex,
-    ...commit.graphParentLaneIndexes,
-    ...commit.graphTopLaneIndexes,
-    ...commit.graphBottomLaneIndexes
-  ]
-  const laneCount = Math.max(commit.graphLanes.length, ...allLaneIndexes.map((index) => index + 1), 1)
-  const svgWidth = Math.max(42, laneCount * gitGraphLaneWidth)
-  const xForLane = (index: number): number => index * gitGraphLaneWidth + gitGraphLaneWidth / 2
-  const parentEdges = commit.graphParentEdges.filter((edge) => edge.fromLaneIndex !== edge.toLaneIndex)
-  const getLaneColor = (laneIndex: number): string => (isWorkingTree ? '#98a2b3' : commit.graphLaneColors[laneIndex] ?? getGraphLaneColor(laneIndex))
-
-  return (
-    <div className={isWorkingTree ? 'commit-graph-cell is-working-tree' : 'commit-graph-cell'}>
-      <svg
-        aria-hidden="true"
-        className="commit-graph-svg"
-        focusable="false"
-        height="100%"
-        width={svgWidth}
-      >
-        {commit.graphTopLaneIndexes.map((laneIndex) => (
-          <line
-            key={`top-${laneIndex}`}
-            className={laneIndex === commit.graphLaneIndex ? 'commit-graph-line is-active' : 'commit-graph-line'}
-            stroke={getLaneColor(laneIndex)}
-            x1={xForLane(laneIndex)}
-            x2={xForLane(laneIndex)}
-            y1={-graphLineOverflow}
-            y2={graphRowMiddle}
-          />
-        ))}
-        {graphCellBottomLaneIndexes.map((laneIndex) => (
-          <line
-            key={`bottom-${laneIndex}`}
-            className={laneIndex === commit.graphLaneIndex ? 'commit-graph-line is-active' : 'commit-graph-line'}
-            stroke={getLaneColor(laneIndex)}
-            x1={xForLane(laneIndex)}
-            x2={xForLane(laneIndex)}
-            y1={graphRowMiddle}
-            y2="100%"
-          />
-        ))}
-        {graphCellSideContinuationLaneIndexes.map((laneIndex) => (
-          <line
-            key={`side-continuation-${laneIndex}`}
-            className={laneIndex === commit.graphLaneIndex ? 'commit-graph-line is-active' : 'commit-graph-line'}
-            stroke={getLaneColor(laneIndex)}
-            x1={xForLane(laneIndex)}
-            x2={xForLane(laneIndex)}
-            y1={graphRowHeight - graphLineOverflow}
-            y2="100%"
-          />
-        ))}
-        {parentEdges.map((edge) => (
-          <path
-            key={`parent-edge-${edge.fromLaneIndex}-${edge.toLaneIndex}`}
-            className="commit-graph-parent-edge"
-            d={createGraphParentPath({
-              fromX: xForLane(edge.fromLaneIndex),
-              toX: xForLane(edge.toLaneIndex)
-            })}
-            stroke={getLaneColor(edge.toLaneIndex)}
-          />
-        ))}
-        <circle
-          className={isMerge ? 'commit-graph-dot merge' : 'commit-graph-dot'}
-          cx={xForLane(commit.graphLaneIndex)}
-          cy={graphRowMiddle}
-          fill={getLaneColor(commit.graphLaneIndex)}
-          r={isMerge ? 4.5 : 3.8}
-          stroke="#ffffff"
-        />
-      </svg>
-    </div>
-  )
-}
-
-function CommitGraphContinuation({
-  commit,
-  columnWidth
-}: {
-  commit: BranchColoredGitGraphRow<RepositoryLogCommit>
-  columnWidth: number
-}): JSX.Element {
-  const isWorkingTree = isWorkingTreeCommit(commit)
-  const allLaneIndexes = [...commit.graphBottomLaneIndexes, ...commit.graphParentEdges.map((edge) => edge.toLaneIndex)]
-  const laneCount = Math.max(commit.graphLanes.length, ...allLaneIndexes.map((index) => index + 1), 1)
-  const svgWidth = Math.max(42, laneCount * gitGraphLaneWidth)
-  const xForLane = (index: number): number => index * gitGraphLaneWidth + gitGraphLaneWidth / 2
-
-  return (
-    <div className={isWorkingTree ? 'commit-expanded-graph-cell is-working-tree' : 'commit-expanded-graph-cell'} style={{ width: columnWidth }}>
-      <svg
-        aria-hidden="true"
-        className="commit-expanded-graph-svg"
-        focusable="false"
-        height="100%"
-        width={svgWidth}
-      >
-        {commit.graphBottomLaneIndexes.map((laneIndex) => (
-          <line
-            key={`expanded-bottom-${laneIndex}`}
-            className={laneIndex === commit.graphLaneIndex ? 'commit-graph-line is-active' : 'commit-graph-line'}
-            stroke={isWorkingTree ? '#98a2b3' : commit.graphLaneColors[laneIndex] ?? getGraphLaneColor(laneIndex)}
-            x1={xForLane(laneIndex)}
-            x2={xForLane(laneIndex)}
-            y1={-graphLineOverflow}
-            y2="100%"
-          />
-        ))}
-      </svg>
-    </div>
-  )
 }
 
 function CommitAuthorCell({ commit }: { commit: RepositoryLogCommit }): JSX.Element {
@@ -1909,25 +1828,20 @@ function CommitMessageCell({
 }
 
 function CommitInlineDetail({
-  commit,
   files,
   selectedFile,
   loadingFiles,
   onSelectFile,
-  graphColumnWidth,
   canOpenDiff
 }: {
-  commit: BranchColoredGitGraphRow<RepositoryLogCommit>
   files: GitCommitFileChange[]
   selectedFile: GitCommitFileChange | null
   loadingFiles: boolean
   onSelectFile: (file: GitCommitFileChange) => void
-  graphColumnWidth: number
   canOpenDiff: boolean
 }): JSX.Element {
   return (
     <div className="commit-expanded-detail-row">
-      <CommitGraphContinuation commit={commit} columnWidth={graphColumnWidth} />
       <div className="commit-inline-detail">
         <Table
           rowKey="id"
@@ -2251,10 +2165,9 @@ type AiSettingsSectionProps = {
   onCheck?: () => void | Promise<void>
   onRefresh: () => void | Promise<unknown>
   onSave: () => void | Promise<void>
-  onBack?: () => void
 }
 
-function AiSettingsSection({ form, settings, loading, saving, status, checking, onCheck, onRefresh, onSave, onBack }: AiSettingsSectionProps): JSX.Element {
+function AiSettingsSection({ form, settings, loading, saving, status, checking, onCheck, onRefresh, onSave }: AiSettingsSectionProps): JSX.Element {
   const aiReady = isAiSettingsReady(settings)
   const provider = Form.useWatch('provider', form) ?? settings?.provider ?? 'openai-compatible'
   const providerPreset = AI_PROVIDER_PRESETS[provider]
@@ -2262,15 +2175,6 @@ function AiSettingsSection({ form, settings, loading, saving, status, checking, 
   const [openRouterModels, setOpenRouterModels] = useState<OpenRouterModel[]>([])
   const [loadingModels, setLoadingModels] = useState(false)
   const [modelLoadError, setModelLoadError] = useState('')
-  const [codexApiService, setCodexApiService] = useState<CodexApiServiceView | null>(null)
-  const [loadingCodexApiService, setLoadingCodexApiService] = useState(false)
-  const [codexApiAction, setCodexApiAction] = useState<'start' | 'stop' | 'rotate' | ''>('')
-  const [codexAccounts, setCodexAccounts] = useState<CodexAccountRegistryView | null>(null)
-  const [loadingCodexAccounts, setLoadingCodexAccounts] = useState(false)
-  const [codexAccountAction, setCodexAccountAction] = useState('')
-  const [importAccountOpen, setImportAccountOpen] = useState(false)
-  const [importAccountName, setImportAccountName] = useState('')
-  const [importAccountPath, setImportAccountPath] = useState('')
   const localProvider = provider === 'codex-cli' || provider === 'cursor-cli'
   const verified = status?.provider === provider && status.usable === true
   const statusFailed = status?.provider === provider && (status.available === false || status.usable === false)
@@ -2303,190 +2207,6 @@ function AiSettingsSection({ form, settings, loading, saving, status, checking, 
     }
   }, [provider])
 
-  async function refreshCodexApiService(): Promise<void> {
-    if (!window.forgeDesk) return
-    setLoadingCodexApiService(true)
-    try {
-      setCodexApiService(await window.forgeDesk.getCodexApiService())
-    } catch (error) {
-      message.warning(`读取 Codex 账号/API 服务失败：${getErrorMessage(error)}`)
-    } finally {
-      setLoadingCodexApiService(false)
-    }
-  }
-
-  async function refreshCodexAccounts(): Promise<void> {
-    if (!window.forgeDesk) return
-    setLoadingCodexAccounts(true)
-    try {
-      setCodexAccounts(await window.forgeDesk.listCodexAccounts())
-    } catch (error) {
-      message.warning(`读取 Codex 账户失败：${getErrorMessage(error)}`)
-    } finally {
-      setLoadingCodexAccounts(false)
-    }
-  }
-
-  useEffect(() => {
-    void refreshCodexApiService()
-    void refreshCodexAccounts()
-  }, [])
-
-  async function chooseCodexAccountFile(): Promise<void> {
-    if (!window.forgeDesk) return
-    const selectedPath = await window.forgeDesk.selectFile()
-    if (selectedPath) setImportAccountPath(selectedPath)
-  }
-
-  async function importAccount(): Promise<void> {
-    if (!window.forgeDesk) return
-    if (!importAccountPath.trim()) {
-      message.warning('请选择 Codex 认证文件或 profile 目录')
-      return
-    }
-    setCodexAccountAction('import')
-    try {
-      setCodexAccounts(await window.forgeDesk.importCodexAccount({ name: importAccountName.trim() || undefined, sourcePath: importAccountPath.trim() }))
-      setImportAccountOpen(false)
-      setImportAccountName('')
-      setImportAccountPath('')
-      message.success('Codex 账户已安全导入')
-    } catch (error) {
-      message.error(`导入 Codex 账户失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexAccountAction('')
-    }
-  }
-
-  async function activateAccount(accountId: string): Promise<void> {
-    if (!window.forgeDesk) return
-    setCodexAccountAction(`activate:${accountId}`)
-    try {
-      setCodexAccounts(await window.forgeDesk.activateCodexAccount(accountId))
-      await refreshCodexApiService()
-      message.success('Codex 当前账户已切换，后续 AI 调用会使用该账户')
-    } catch (error) {
-      message.error(`切换 Codex 账户失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexAccountAction('')
-    }
-  }
-
-  async function verifyAccount(accountId: string, accountName: string): Promise<void> {
-    if (!window.forgeDesk) return
-    setCodexAccountAction(`verify:${accountId}`)
-    try {
-      const status = await window.forgeDesk.verifyCodexAccount(accountId)
-      if (status.usable) message.success(`${accountName} 可用，Codex CLI 已成功返回`)
-      else message.error(`${accountName} 不可用：${status.message}`)
-      await refreshCodexAccounts()
-    } catch (error) {
-      message.error(`检测 Codex 账户失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexAccountAction('')
-    }
-  }
-
-  async function removeAccount(accountId: string): Promise<void> {
-    if (!window.forgeDesk) return
-    setCodexAccountAction(`remove:${accountId}`)
-    try {
-      setCodexAccounts(await window.forgeDesk.removeCodexAccount(accountId))
-      await refreshCodexApiService()
-      message.success('Codex 账户已从 ForgeDesk 移除')
-    } catch (error) {
-      message.error(`移除 Codex 账户失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexAccountAction('')
-    }
-  }
-
-  async function createAndLoginAccount(): Promise<void> {
-    if (!window.forgeDesk) return
-    setCodexAccountAction('create')
-    try {
-      const previousIds = new Set(codexAccounts?.accounts.map((item) => item.id) ?? [])
-      const registry = await window.forgeDesk.createCodexAccount()
-      const account = registry.accounts.find((item) => !previousIds.has(item.id))
-      setCodexAccounts(registry)
-      if (!account) throw new Error('新 Codex 账户 profile 创建失败')
-      await window.forgeDesk.openCodexAccountLogin(account.id)
-      message.success(`已为「${account.name}」打开 Codex 登录终端，请完成登录后点击“刷新账户”`)
-    } catch (error) {
-      message.error(`创建 Codex 登录 profile 失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexAccountAction('')
-    }
-  }
-
-  async function openAccountLogin(accountId: string, accountName: string): Promise<void> {
-    if (!window.forgeDesk) return
-    setCodexAccountAction(`login:${accountId}`)
-    try {
-      await window.forgeDesk.openCodexAccountLogin(accountId)
-      message.success(`已为「${accountName}」打开 Codex 登录终端，请完成登录后点击“刷新账户”`)
-    } catch (error) {
-      message.error(`打开 Codex 登录终端失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexAccountAction('')
-    }
-  }
-
-  async function connectCodexApiService(): Promise<void> {
-    if (!window.forgeDesk) return
-    setCodexApiAction('start')
-    try {
-      const service = await window.forgeDesk.startCodexApiService()
-      setCodexApiService(service)
-      form.setFieldsValue({
-        enabled: true,
-        provider: 'codex-local-api',
-        baseUrl: service.baseUrl,
-        model: service.model,
-        temperature: form.getFieldValue('temperature') ?? 0.2
-      })
-      await window.forgeDesk.connectCodexApiServiceToAi()
-      await onRefresh()
-      message.success('Codex API 服务已创建，并已接入 ForgeDesk AI')
-    } catch (error) {
-      message.error(`创建 Codex API 服务失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexApiAction('')
-    }
-  }
-
-  async function stopCodexApiService(): Promise<void> {
-    if (!window.forgeDesk) return
-    setCodexApiAction('stop')
-    try {
-      setCodexApiService(await window.forgeDesk.stopCodexApiService())
-      message.success('Codex API 服务已停止')
-    } catch (error) {
-      message.error(`停止 Codex API 服务失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexApiAction('')
-    }
-  }
-
-  async function rotateCodexApiKey(): Promise<void> {
-    if (!window.forgeDesk) return
-    setCodexApiAction('rotate')
-    try {
-      const service = await window.forgeDesk.rotateCodexApiKey()
-      setCodexApiService(service)
-      if (provider === 'codex-local-api') {
-        form.setFieldsValue({ baseUrl: service.baseUrl, model: service.model })
-        await window.forgeDesk.syncCodexApiServiceToAi()
-        await onRefresh()
-      }
-      message.success('Codex API Key 已重置')
-    } catch (error) {
-      message.error(`重置 Codex API Key 失败：${getErrorMessage(error)}`)
-    } finally {
-      setCodexApiAction('')
-    }
-  }
-
   const modelOptions = useMemo(() => {
     if (provider !== 'openrouter') {
       return AI_MODEL_OPTIONS[provider].map((model) => ({ label: model, value: model }))
@@ -2511,11 +2231,6 @@ function AiSettingsSection({ form, settings, loading, saving, status, checking, 
 
   return (
     <div className="panel settings-module-panel">
-      {onBack ? (
-        <div className="module-back-row">
-          <ModuleBackButton label="返回总览" onClick={onBack} />
-        </div>
-      ) : null}
       <div className="settings-module-header">
         <Space direction="vertical" size={2}>
           <Typography.Title level={3}>AI 助手</Typography.Title>
@@ -2528,6 +2243,8 @@ function AiSettingsSection({ form, settings, loading, saving, status, checking, 
           {onCheck && <Button loading={checking} onClick={onCheck}>检测可用性</Button>}
         </Space>
       </div>
+      <Tabs items={[
+        { key: 'provider', label: '模型提供商', children: <>
       <Alert
         className="settings-module-alert"
         type={verified ? 'success' : statusFailed ? 'error' : aiReady ? 'warning' : 'info'}
@@ -2630,109 +2347,9 @@ function AiSettingsSection({ form, settings, loading, saving, status, checking, 
           保存 AI 设置
         </Button>
       </Form>
-      <div className="codex-api-service-card">
-        <div className="codex-api-service-header">
-          <Space direction="vertical" size={2}>
-            <Typography.Title level={4}>Codex 账号与本地 API 服务</Typography.Title>
-            <Typography.Text type="secondary">读取本机 ~/.codex/auth.json 的安全元数据，并创建供 ForgeDesk 或其他本机客户端使用的 OpenAI-compatible 接口。</Typography.Text>
-          </Space>
-          <Button icon={<ReloadOutlined />} loading={loadingCodexApiService} onClick={() => void refreshCodexApiService()}>
-            刷新
-          </Button>
-        </div>
-        <Descriptions size="small" column={2} bordered>
-          <Descriptions.Item label="Codex 账号">{codexApiService?.account.email || '未读取到邮箱'}</Descriptions.Item>
-          <Descriptions.Item label="套餐">{codexApiService?.account.planType || '未识别'}</Descriptions.Item>
-          <Descriptions.Item label="登录方式">{codexApiService?.account.authMode || '未登录'}</Descriptions.Item>
-          <Descriptions.Item label="账号 ID">{codexApiService?.account.accountIdSuffix || '未识别'}</Descriptions.Item>
-          <Descriptions.Item label="API 状态">{codexApiService?.running ? '运行中' : codexApiService?.enabled ? '已配置，未运行' : '未启用'}</Descriptions.Item>
-          <Descriptions.Item label="访问地址">{codexApiService?.baseUrl || '—'}</Descriptions.Item>
-        </Descriptions>
-        {codexApiService?.apiKeyConfigured ? (
-          <div className="codex-api-service-credentials">
-            <Typography.Text type="secondary">客户端 API Key</Typography.Text>
-            <Typography.Text code>{codexApiService.apiKeyMasked}</Typography.Text>
-          </div>
-        ) : null}
-        {!codexApiService?.account.available ? <Alert type="warning" showIcon message="尚未检测到可用的 Codex 登录态" description={codexApiService?.account.message || '请先在 Codex CLI 或 ChatGPT Codex 中完成登录。'} /> : null}
-        <Space wrap>
-          <Button type="primary" icon={<LinkOutlined />} loading={codexApiAction === 'start'} onClick={() => void connectCodexApiService()}>
-            创建并接入 ForgeDesk
-          </Button>
-          {codexApiService?.running ? <Button icon={<StopOutlined />} loading={codexApiAction === 'stop'} onClick={() => void stopCodexApiService()}>停止服务</Button> : null}
-          {codexApiService?.apiKeyConfigured ? <Button icon={<KeyOutlined />} loading={codexApiAction === 'rotate'} onClick={() => void rotateCodexApiKey()}>重置 API Key</Button> : null}
-        </Space>
-        <Typography.Text type="secondary">服务只监听 127.0.0.1，不会把 Codex access token/refresh token 提供给前端或 API 客户端。</Typography.Text>
-      </div>
-      <div className="codex-account-manager-card">
-        <div className="codex-api-service-header">
-          <Space direction="vertical" size={2}>
-            <Typography.Title level={4}>Codex 账户管理</Typography.Title>
-            <Typography.Text type="secondary">导入多个本机 Codex profile，在 ForgeDesk 内切换当前账户并直接验证调用。账户凭据只留在主进程和 profile 文件中。</Typography.Text>
-          </Space>
-          <Space wrap>
-            <Button icon={<ReloadOutlined />} loading={loadingCodexAccounts} onClick={() => void refreshCodexAccounts()}>刷新账户</Button>
-            <Button icon={<PlusOutlined />} loading={codexAccountAction === 'create'} onClick={() => void createAndLoginAccount()}>新建并登录</Button>
-            <Button type="primary" icon={<UserAddOutlined />} onClick={() => setImportAccountOpen(true)}>导入账户</Button>
-          </Space>
-        </div>
-        {codexAccounts?.accounts.length ? (
-          <div className="codex-account-list">
-            {codexAccounts.accounts.map((account) => (
-              <div className={`codex-account-row${account.active ? ' is-active' : ''}`} key={account.id}>
-                <div className="codex-account-row-heading">
-                  <Space size="small" wrap>
-                    <Typography.Text strong>{account.name}</Typography.Text>
-                    {account.active ? <Tag color="blue">当前账户</Tag> : null}
-                    {account.source === 'local' ? <Tag>本机 profile</Tag> : <Tag color="purple">已导入</Tag>}
-                  </Space>
-                  <Space size="small">
-                    <Button size="small" loading={codexAccountAction === `verify:${account.id}`} onClick={() => void verifyAccount(account.id, account.name)}>检测调用</Button>
-                    {!account.available ? <Button size="small" loading={codexAccountAction === `login:${account.id}`} onClick={() => void openAccountLogin(account.id, account.name)}>打开登录终端</Button> : null}
-                    {!account.active ? <Button size="small" type="primary" loading={codexAccountAction === `activate:${account.id}`} onClick={() => void activateAccount(account.id)}>设为当前</Button> : null}
-                    {account.source === 'imported' ? (
-                      <Popconfirm title="移除这个 Codex 账户？" description="只会移除 ForgeDesk 保存的 profile 副本，不会修改来源文件。" okText="移除" cancelText="取消" onConfirm={() => void removeAccount(account.id)}>
-                        <Button size="small" danger loading={codexAccountAction === `remove:${account.id}`} icon={<DeleteOutlined />}>移除</Button>
-                      </Popconfirm>
-                    ) : null}
-                  </Space>
-                </div>
-                <div className="codex-account-row-meta">
-                  <span>{account.email || '未读取到邮箱'}</span>
-                  <span>{account.planType || '套餐未识别'}</span>
-                  <span>{account.authMode || '未登录'}</span>
-                  <Typography.Text code>{account.accountIdSuffix || '账号 ID 未识别'}</Typography.Text>
-                </div>
-                <Typography.Text type="secondary" ellipsis={{ tooltip: account.authFilePath }}>{account.authFilePath}</Typography.Text>
-                {!account.available ? <Alert type="warning" showIcon message="没有检测到可用登录态" description={account.message} /> : null}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未读取 Codex 账户" />
-        )}
-        <Typography.Text type="secondary">当前账户会同时用于 ForgeDesk 的 Codex 对话、项目任务、AI 辅助功能和本地 API 服务；切换后新发起的调用立即生效。</Typography.Text>
-      </div>
-      <Modal
-        title="导入 Codex 账户"
-        open={importAccountOpen}
-        okText="导入"
-        cancelText="取消"
-        confirmLoading={codexAccountAction === 'import'}
-        onCancel={() => setImportAccountOpen(false)}
-        onOk={() => void importAccount()}
-      >
-        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <Input placeholder="账户名称（可选，例如：个人 Pro）" value={importAccountName} onChange={(event) => setImportAccountName(event.target.value)} />
-          <Input
-            readOnly
-            placeholder="选择 Codex 认证 JSON 或 profile 目录"
-            value={importAccountPath}
-            addonAfter={<Button type="link" onClick={() => void chooseCodexAccountFile()}>选择文件</Button>}
-          />
-          <Typography.Text type="secondary">ForgeDesk 会按 JSON 内容识别单个 Codex 账户，并转换后保存到自己的受保护 profile 目录；不会把 token 返回给页面或第三方客户端。</Typography.Text>
-        </Space>
-      </Modal>
+        </> },
+        { key: 'codex', label: 'Codex 账号与 API', children: <AiToolsPanel embedded view="accounts" projectId={null} projectPath="" onAiSettingsChanged={onRefresh} /> }
+      ]} />
     </div>
   )
 }
@@ -2760,19 +2377,13 @@ type PlaneSettingsSectionProps = {
   onSave: () => void | Promise<void>
   onTest: () => void | Promise<void>
   onOpen: () => void | Promise<void>
-  onBack?: () => void
 }
 
-function PlaneSettingsSection({ form, settings, loading, saving, testing, testResult, onRefresh, onSave, onTest, onOpen, onBack }: PlaneSettingsSectionProps): JSX.Element {
+function PlaneSettingsSection({ form, settings, loading, saving, testing, testResult, onRefresh, onSave, onTest, onOpen }: PlaneSettingsSectionProps): JSX.Element {
   const planeReady = isPlaneSettingsReady(settings)
 
   return (
     <div className="panel settings-module-panel">
-      {onBack ? (
-        <div className="module-back-row">
-          <ModuleBackButton label="返回总览" onClick={onBack} />
-        </div>
-      ) : null}
       <div className="settings-module-header">
         <Space direction="vertical" size={2}>
           <Typography.Title level={3}>Plane 集成</Typography.Title>
@@ -2881,10 +2492,9 @@ type OaSettingsSectionProps = {
   onRefresh: () => void | Promise<unknown>
   onSave: () => void | Promise<void>
   onOpenDocs: () => void | Promise<void>
-  onBack?: () => void
 }
 
-function OaSettingsSection({ form, settings, loading, saving, onRefresh, onSave, onOpenDocs, onBack }: OaSettingsSectionProps): JSX.Element {
+function OaSettingsSection({ form, settings, loading, saving, onRefresh, onSave, onOpenDocs }: OaSettingsSectionProps): JSX.Element {
   const oaReady = isOaSettingsReady(settings)
   const developerConsoleUrl = settings?.docsHomeUrl.includes('larksuite') ? larkDeveloperConsoleUrl : feishuDeveloperConsoleUrl
   const developerDocsUrl = settings?.docsHomeUrl.includes('larksuite') ? larkDeveloperDocsUrl : feishuDeveloperDocsUrl
@@ -2911,11 +2521,6 @@ function OaSettingsSection({ form, settings, loading, saving, onRefresh, onSave,
 
   return (
     <div className="panel settings-module-panel">
-      {onBack ? (
-        <div className="module-back-row">
-          <ModuleBackButton label="返回总览" onClick={onBack} />
-        </div>
-      ) : null}
       <div className="settings-module-header">
         <Space direction="vertical" size={2}>
           <Typography.Title level={3}>OA / Lark 文档</Typography.Title>
@@ -3714,7 +3319,10 @@ function OaDocsPanel({ onOpenSettings }: OaDocsPanelProps): JSX.Element {
 }
 
 function SettingsPanel({
-  initialModule = 'overview',
+  embedded = false,
+  activeModule,
+  onActiveModuleChange,
+  onBack,
   themePreference,
   resolvedTheme,
   onThemePreferenceChange,
@@ -3724,7 +3332,10 @@ function SettingsPanel({
   onDeploymentRefreshActiveChange,
   onOpenSystemLog
 }: {
-  initialModule?: SettingsModuleKey
+  embedded?: boolean
+  activeModule: SettingsModuleKey
+  onActiveModuleChange: (module: SettingsModuleKey) => void
+  onBack: () => void
   themePreference: ThemePreference
   resolvedTheme: ResolvedTheme
   onThemePreferenceChange: (preference: ThemePreference) => void
@@ -3757,7 +3368,8 @@ function SettingsPanel({
   const [planeTestResult, setPlaneTestResult] = useState<PlaneConnectionTestResult | null>(null)
   const [oaSettings, setOaSettings] = useState<OaSettingsView | null>(null)
   const [sshConfigContent, setSshConfigContent] = useState('')
-  const [activeSettingsModule, setActiveSettingsModule] = useState<SettingsModuleKey>(initialModule)
+  const activeSettingsModule = activeModule
+  const setActiveSettingsModule = onActiveModuleChange
   const [sshConfigMode, setSshConfigMode] = useState<SshConfigMode>('guided')
   const [sshConfigEntries, setSshConfigEntries] = useState<SshConfigEntry[]>([])
   const [sshImportKind, setSshImportKind] = useState<SshKeyKind>('private')
@@ -3802,10 +3414,6 @@ function SettingsPanel({
   const [savingMenuBarSettings, setSavingMenuBarSettings] = useState(false)
   const [workingMenuBarAction, setWorkingMenuBarAction] = useState<string | null>(null)
   const [refreshingSettingsOverview, setRefreshingSettingsOverview] = useState(false)
-
-  useEffect(() => {
-    setActiveSettingsModule(initialModule)
-  }, [initialModule])
 
   useEffect(() => {
     if (!window.forgeDesk) {
@@ -5225,9 +4833,6 @@ function SettingsPanel({
     ...definition,
     ...resolveSettingsModuleState(definition.key)
   }))
-  const settingsModuleByKey = new Map(settingsModules.map((module) => [module.key, module]))
-  const settingsAttentionModules = settingsModules.filter((module) => ['not-configured', 'attention', 'error'].includes(module.status.kind))
-
   function renderSettingsStatus(status: SettingsModuleStatus): JSX.Element {
     const icon = status.kind === 'loading' ? <Spin size="small" /> : status.kind === 'verified' || status.kind === 'saved' ? <CheckCircleOutlined /> : status.kind === 'error' ? <CloseCircleOutlined /> : status.kind === 'attention' ? <InfoCircleOutlined /> : status.kind === 'disabled' ? <StopOutlined /> : <SettingOutlined />
 
@@ -5264,18 +4869,13 @@ function SettingsPanel({
 
   function renderModuleHeader(title: string, description: string, actions?: JSX.Element): JSX.Element {
     return (
-      <>
-        <div className="module-back-row">
-          <ModuleBackButton label="返回总览" onClick={() => setActiveSettingsModule('overview')} />
-        </div>
-        <div className="settings-module-header">
-          <Space direction="vertical" size={2}>
-            <Typography.Title level={3}>{title}</Typography.Title>
-            <Typography.Text type="secondary">{description}</Typography.Text>
-          </Space>
-          <Space wrap>{actions}</Space>
-        </div>
-      </>
+      <div className="settings-module-header">
+        <Space direction="vertical" size={2}>
+          <Typography.Title level={3}>{title}</Typography.Title>
+          <Typography.Text type="secondary">{description}</Typography.Text>
+        </Space>
+        <Space wrap>{actions}</Space>
+      </div>
     )
   }
 
@@ -5444,16 +5044,13 @@ function SettingsPanel({
             />
           </label>
           <label className="log-refresh-setting-field">
-            <span>最大加载提交数</span>
-            <InputNumber
-              min={gitLogMaxLoadedCommitBounds.minCommits}
-              max={gitLogMaxLoadedCommitBounds.maxCommits}
-              step={gitLogMaxLoadedCommitBounds.step}
+            <span>单次加载 Commit 数量</span>
+            <Select
               value={gitLogRefreshPreferences.maxLoadedCommits}
-              className="full-width-control"
-              onChange={(value) => saveGitLogRefreshPreferencePatch({ maxLoadedCommits: Number(value ?? defaultGitLogRefreshPreferences.maxLoadedCommits) })}
+              options={gitLogMaxLoadedCommitOptions.map((value) => ({ label: `${value} 条`, value }))}
+              onChange={(value) => saveGitLogRefreshPreferencePatch({ maxLoadedCommits: value })}
             />
-            <Typography.Text type="secondary">内存中最多保留这些提交和图谱行；默认加载最近 100 条，滚动会自动衔接上下历史。</Typography.Text>
+            <Typography.Text type="secondary">控制 Log 树首次加载、刷新和滚动换页时的提交数量，最多 1000 条。</Typography.Text>
           </label>
           <Button icon={<ReloadOutlined />} onClick={() => setGitLogRefreshPreferences(defaultGitLogRefreshPreferences)}>
             恢复默认
@@ -6250,7 +5847,6 @@ function SettingsPanel({
         onCheck={checkAiRuntime}
         onRefresh={refreshAiSettings}
         onSave={saveAiSettings}
-        onBack={() => setActiveSettingsModule('overview')}
       />
     )
   }
@@ -6258,7 +5854,7 @@ function SettingsPanel({
   function renderServicesModule(): JSX.Element {
     return (
       <GlobalServiceCenterPanel
-        onBack={() => setActiveSettingsModule('overview')}
+        initialView="services"
         onSystemLog={onSystemLog}
         onDeploymentRefreshActiveChange={onDeploymentRefreshActiveChange}
         onOpenSystemLog={onOpenSystemLog}
@@ -6279,7 +5875,6 @@ function SettingsPanel({
         onSave={savePlaneSettings}
         onTest={testPlaneSettings}
         onOpen={openPlaneHome}
-        onBack={() => setActiveSettingsModule('overview')}
       />
     )
   }
@@ -6295,7 +5890,6 @@ function SettingsPanel({
           onRefresh={refreshOaSettings}
           onSave={saveOaSettings}
           onOpenDocs={openOaDocs}
-          onBack={() => setActiveSettingsModule('overview')}
         />
         <LarkBotPanel serviceReady={isLarkBotServiceReady(oaSettings)} />
       </div>
@@ -6344,85 +5938,6 @@ function SettingsPanel({
     )
   }
 
-  function renderSettingsNavigation(): JSX.Element {
-    return (
-      <aside className="settings-navigation" aria-label="设置分类">
-        <div className="settings-navigation-heading">
-          <Typography.Text strong>设置分类</Typography.Text>
-          <Typography.Text type="secondary">选择一个模块管理配置</Typography.Text>
-        </div>
-        <nav>
-          {settingsOverviewCategories.map((category) => (
-            <section className="settings-navigation-section" key={category.key}>
-              <div className="settings-navigation-category">
-                <span>{category.title}</span>
-                <Typography.Text type="secondary">{category.description}</Typography.Text>
-              </div>
-              <div className="settings-navigation-list">
-                {category.keys.map((key) => {
-                  const module = settingsModuleByKey.get(key)
-                  return module ? renderSettingsEntry(module) : null
-                })}
-              </div>
-            </section>
-          ))}
-        </nav>
-      </aside>
-    )
-  }
-
-  function renderOverview(): JSX.Element {
-    const attentionCount = settingsAttentionModules.length
-    const configuredCount = settingsModules.filter((module) => ['saved', 'verified'].includes(module.status.kind)).length
-
-    return (
-      <div className="settings-overview-content">
-        <div className="settings-overview-summary">
-          <div className={`settings-overview-summary-icon${attentionCount > 0 ? ' is-attention' : ' is-ready'}`}>
-            {attentionCount > 0 ? <InfoCircleOutlined /> : <CheckCircleOutlined />}
-          </div>
-          <div className="settings-overview-summary-copy">
-            <Typography.Title level={3}>{attentionCount > 0 ? `${attentionCount} 项设置需要处理` : '设置状态正常'}</Typography.Title>
-            <Typography.Text type="secondary">
-              {attentionCount > 0 ? '优先处理下面的配置或授权问题，其他设置可以按需调整。' : '当前已配置的模块可以继续使用，也可以从左侧进入任意设置。'}
-            </Typography.Text>
-          </div>
-          <div className="settings-overview-summary-metrics">
-            <span>
-              <strong>{configuredCount}</strong>
-              已配置
-            </span>
-            <span>
-              <strong>{attentionCount}</strong>
-              待处理
-            </span>
-            <span>
-              <strong>{settingsModules.length}</strong>
-              个模块
-            </span>
-          </div>
-        </div>
-
-        <section className="settings-overview-attention">
-          <div className="settings-overview-section-heading">
-            <div>
-              <Typography.Title level={4}>待处理事项</Typography.Title>
-              <Typography.Text type="secondary">只显示未配置、配置不完整或检测失败的模块。</Typography.Text>
-            </div>
-          </div>
-          {attentionCount > 0 ? (
-            <div className="settings-overview-entry-list">{settingsAttentionModules.map(renderSettingsEntry)}</div>
-          ) : (
-            <div className="settings-overview-empty">
-              <CheckCircleOutlined />
-              <span>暂时没有需要处理的设置</span>
-            </div>
-          )}
-        </section>
-      </div>
-    )
-  }
-
   function renderActiveSettingsModule(): JSX.Element {
     switch (activeSettingsModule) {
       case 'appearance':
@@ -6456,14 +5971,17 @@ function SettingsPanel({
       case 'updates':
         return renderUpdatesModule()
       default:
-        return renderOverview()
+        return renderAppearanceModule()
     }
   }
 
   return (
     <section className="workspace-section settings-workspace">
-      <div className="section-heading">
+      {!embedded ? <div className="section-heading">
         <div>
+          <div className="settings-page-back">
+            <ModuleBackButton label="返回" onClick={onBack} />
+          </div>
           <Typography.Title level={2}>设置</Typography.Title>
           <Typography.Text type="secondary">管理界面、开发环境凭据和外部服务集成。</Typography.Text>
         </div>
@@ -6472,10 +5990,8 @@ function SettingsPanel({
             刷新设置状态
           </Button>
         </Space>
-      </div>
-
+      </div> : null}
       <div className="settings-layout">
-        {renderSettingsNavigation()}
         <main className="settings-main">{renderActiveSettingsModule()}</main>
       </div>
 
@@ -6558,16 +6074,23 @@ function SettingsPanel({
   )
 }
 
-function RepositoryRemoteManager({ repositories }: { repositories: Repository[] }): JSX.Element {
-  const { updateRepository } = useForgeDeskStore()
+function RepositoryRemoteManager({ repositories, active }: { repositories: Repository[]; active: boolean }): JSX.Element {
+  const updateRepository = useForgeDeskStore((state) => state.updateRepository)
+  const workspaceVisible = useWorkspaceVisible()
   const [repositoryId, setRepositoryId] = useState(repositories[0]?.id ?? '')
   const [editingRemote, setEditingRemote] = useState<GitRemote | null>(null)
   const [remoteModalOpen, setRemoteModalOpen] = useState(false)
   const [savingRemote, setSavingRemote] = useState(false)
+  const [deletingRemote, setDeletingRemote] = useState(false)
   const [fetchingRemoteKey, setFetchingRemoteKey] = useState<string | null>(null)
   const [gitError, setGitError] = useState<GitErrorGuidance | null>(null)
+  const [checkingRemotes, setCheckingRemotes] = useState(false)
+  const [remoteReadError, setRemoteReadError] = useState('')
+  const checkRemotesRef = useRef<(() => void) | null>(null)
   const [remoteForm] = Form.useForm<RepositoryRemoteForm>()
   const selectedRepository = repositories.find((repository) => repository.id === repositoryId) ?? repositories[0] ?? null
+  const selectedRepositoryId = selectedRepository?.id
+  const remoteOperationRunning = savingRemote || deletingRemote || fetchingRemoteKey !== null
 
   useEffect(() => {
     if (repositories.length === 0) {
@@ -6579,6 +6102,54 @@ function RepositoryRemoteManager({ repositories }: { repositories: Repository[] 
       setRepositoryId(repositories[0].id)
     }
   }, [repositories, repositoryId])
+
+  useEffect(() => {
+    setCheckingRemotes(false)
+    setRemoteReadError('')
+    if (!active || !workspaceVisible || !selectedRepositoryId || !window.forgeDesk || remoteOperationRunning) {
+      return
+    }
+
+    const id = selectedRepositoryId
+    let cancelled = false
+    let checking = false
+
+    async function checkRemotes(showLoading = false): Promise<void> {
+      if (checking || document.hidden) return
+
+      checking = true
+      if (showLoading) setCheckingRemotes(true)
+      try {
+        const refreshed = await window.forgeDesk.refreshRepositoryRemotes(id)
+        if (cancelled) return
+
+        const current = useForgeDeskStore.getState().repositories.find((repository) => repository.id === id)
+        if (current && (current.remoteCount !== refreshed.remoteCount || !sameWorkspaceValue(current.remotes, refreshed.remotes))) {
+          updateRepository(refreshed)
+        }
+        setRemoteReadError('')
+      } catch (error) {
+        if (!cancelled) setRemoteReadError(getErrorMessage(error))
+      } finally {
+        checking = false
+        if (!cancelled && showLoading) setCheckingRemotes(false)
+      }
+    }
+
+    checkRemotesRef.current = () => void checkRemotes(true)
+    const checkWhenVisible = () => void checkRemotes()
+    void checkRemotes(true)
+    window.addEventListener('focus', checkWhenVisible)
+    document.addEventListener('visibilitychange', checkWhenVisible)
+    const interval = window.setInterval(checkWhenVisible, 5000)
+    return () => {
+      cancelled = true
+      checkRemotesRef.current = null
+      window.removeEventListener('focus', checkWhenVisible)
+      document.removeEventListener('visibilitychange', checkWhenVisible)
+      window.clearInterval(interval)
+    }
+  }, [active, workspaceVisible, selectedRepositoryId, remoteOperationRunning, updateRepository])
 
   function openRemoteModal(remote?: GitRemote): void {
     setEditingRemote(remote ?? null)
@@ -6651,6 +6222,7 @@ function RepositoryRemoteManager({ repositories }: { repositories: Repository[] 
       okButtonProps: { danger: true },
       cancelText: '取消',
       onOk: async () => {
+        setDeletingRemote(true)
         try {
           const repository = await window.forgeDesk.deleteRepositoryRemote(selectedRepository.id, remote.name)
           updateRepository(repository)
@@ -6658,6 +6230,8 @@ function RepositoryRemoteManager({ repositories }: { repositories: Repository[] 
           message.success('远端已删除')
         } catch (error) {
           setGitError(createGitErrorGuidance(error, `删除远端 ${remote.name}`))
+        } finally {
+          setDeletingRemote(false)
         }
       }
     })
@@ -6672,13 +6246,14 @@ function RepositoryRemoteManager({ repositories }: { repositories: Repository[] 
   }
 
   const remoteColumns: ColumnsType<GitRemote> = [
-    { title: '远端', dataIndex: 'name', key: 'name', width: 140, render: (name) => <Typography.Text strong>{name}</Typography.Text> },
+    { title: '远端', dataIndex: 'name', key: 'name', width: 140, render: (name) => <TableText value={name} strong /> },
     { title: 'Fetch URL', dataIndex: 'fetchUrl', key: 'fetchUrl', render: (value) => <TableText value={value || '未配置'} /> },
     { title: 'Push URL', dataIndex: 'pushUrl', key: 'pushUrl', render: (value) => <TableText value={value || '未配置'} /> },
     {
       title: '操作',
       key: 'actions',
       width: 230,
+      fixed: 'right',
       render: (_, remote) => (
         <Space>
           <Button size="small" icon={<EditOutlined />} onClick={() => openRemoteModal(remote)}>
@@ -6703,6 +6278,9 @@ function RepositoryRemoteManager({ repositories }: { repositories: Repository[] 
           onChange={setRepositoryId}
         />
         <Space wrap>
+          <Button icon={<ReloadOutlined />} loading={checkingRemotes} disabled={remoteOperationRunning} onClick={() => checkRemotesRef.current?.()}>
+            刷新远端配置
+          </Button>
           <Button icon={<DownloadOutlined />} loading={fetchingRemoteKey === `${selectedRepository?.id}:all`} onClick={() => fetchRemote()}>
             Fetch 全部
           </Button>
@@ -6712,14 +6290,16 @@ function RepositoryRemoteManager({ repositories }: { repositories: Repository[] 
         </Space>
       </div>
       <GitErrorNotice guidance={gitError} onClose={() => setGitError(null)} />
+      {remoteReadError && <Alert type="error" showIcon message="读取本地远端配置失败" description={remoteReadError} />}
       <Table
         rowKey="name"
         size="small"
         columns={remoteColumns}
         dataSource={selectedRepository?.remotes ?? []}
+        loading={checkingRemotes}
         pagination={false}
-        scroll={{ x: 900 }}
-        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前仓库还没有远端" /> }}
+        scroll={{ x: 720 }}
+        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={remoteReadError ? '远端配置不可用' : '当前仓库还没有远端'} /> }}
       />
       <Modal
         title={editingRemote ? `编辑远端：${editingRemote.name}` : '新增远端'}
@@ -6777,37 +6357,29 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
   const [serviceLogLoading, setServiceLogLoading] = useState(false)
   const [serviceLogError, setServiceLogError] = useState('')
   const [detailServiceId, setDetailServiceId] = useState<string | null>(null)
-  const [bindingProvider, setBindingProvider] = useState<ServiceProviderType | null>(null)
-  const [selectedServiceProvider, setSelectedServiceProvider] = useState<ServiceProviderType | null>(null)
   const [connectionModalOpen, setConnectionModalOpen] = useState(false)
   const [serviceModalOpen, setServiceModalOpen] = useState(false)
-  const [bindingModalOpen, setBindingModalOpen] = useState(false)
   const [savingConnection, setSavingConnection] = useState(false)
   const [savingService, setSavingService] = useState(false)
   const [savingRailwayProjectAlias, setSavingRailwayProjectAlias] = useState(false)
-  const [savingBinding, setSavingBinding] = useState(false)
   const [connectionForm] = Form.useForm<ServiceConnectionForm>()
   const [serviceForm] = Form.useForm<ProjectServiceForm>()
-  const [bindingForm] = Form.useForm<ProjectServiceBindingForm>()
   const [railwayProjectAliasForm] = Form.useForm<ServiceExternalProjectAliasForm>()
   const isProjectMode = Boolean(project)
 
   async function loadServiceSettings(): Promise<void> {
-    if (!window.forgeDesk) {
-      return
-    }
+    if (!window.forgeDesk || !project) return
 
     setLoading(true)
 
     try {
-      const [nextConnections, nextServices, nextAllServices] = await Promise.all([
-        window.forgeDesk.listServiceConnections(),
-        project ? window.forgeDesk.listProjectServices(project.id) : window.forgeDesk.listAllProjectServices(),
-        window.forgeDesk.listAllProjectServices()
+      const [nextConnections, nextServices] = await Promise.all([
+        window.forgeDesk.listServiceConnections(project?.id),
+        project ? window.forgeDesk.listProjectServices(project.id) : window.forgeDesk.listAllProjectServices()
       ])
       setConnections(nextConnections)
       setServices(nextServices)
-      setAllServices(nextAllServices)
+      setAllServices(nextServices)
     } catch (error) {
       message.error(getErrorMessage(error))
     } finally {
@@ -6827,7 +6399,9 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
       token: '',
       teamId: connection?.teamId ?? '',
       workspaceId: connection?.workspaceId ?? '',
-      railwayTokenType: connection?.railwayTokenType ?? 'workspace'
+      railwayTokenType: connection?.railwayTokenType ?? 'workspace',
+      authMethod: connection?.authMethod ?? 'token',
+      clientId: connection?.oauth?.clientId ?? ''
     })
     setConnectionModalOpen(true)
   }
@@ -6842,20 +6416,25 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
     setSavingConnection(true)
 
     try {
-      await window.forgeDesk.saveServiceConnection({
-        id: editingConnection?.id,
-        provider: values.provider,
-        name: values.name.trim() || getServiceProviderLabel(values.provider),
-        token: token || undefined,
-        teamId: values.teamId,
-        workspaceId: values.workspaceId,
-        railwayTokenType: values.railwayTokenType
-      })
+      const savedConnection = values.provider === 'railway' && values.authMethod === 'oauth'
+        ? await window.forgeDesk.loginRailwayOAuth({ projectId: project?.id, connectionId: editingConnection?.id, name: values.name, clientId: values.clientId ?? '' })
+        : await window.forgeDesk.saveServiceConnection({
+            id: editingConnection?.id,
+            projectId: project?.id,
+            provider: values.provider,
+            name: values.name.trim() || getServiceProviderLabel(values.provider),
+            token: token || undefined,
+            teamId: values.teamId,
+            workspaceId: values.workspaceId,
+            railwayTokenType: values.railwayTokenType,
+            authMethod: 'token'
+          })
       setConnectionModalOpen(false)
       setEditingConnection(null)
       connectionForm.resetFields()
       await loadServiceSettings()
-      message.success('服务连接已保存')
+      window.dispatchEvent(new CustomEvent('project-services-changed', { detail: project?.id }))
+      message.success(savedConnection.oauth && !savedConnection.oauth.persistent ? '已登录；系统安全存储不可用，重启后需要重新登录' : '服务连接已保存')
     } catch (error) {
       message.error(getErrorMessage(error))
     } finally {
@@ -6872,15 +6451,17 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
     setSyncingConnectionId(loadingKey)
 
     try {
-      const nextServices = await window.forgeDesk.syncProjectServices(connection?.id)
+      const nextServices = await window.forgeDesk.syncProjectServices(connection?.id, project?.id)
       setAllServices(nextServices)
       setServices(project ? await window.forgeDesk.listProjectServices(project.id) : nextServices)
-      setConnections(await window.forgeDesk.listServiceConnections())
+      setConnections(await window.forgeDesk.listServiceConnections(project?.id))
+      window.dispatchEvent(new CustomEvent('project-services-changed', { detail: project?.id }))
       message.success(connection ? `${connection.name} 已同步` : '服务已同步')
     } catch (error) {
       message.error(getErrorMessage(error))
     } finally {
       setSyncingConnectionId(null)
+      void window.forgeDesk.listServiceConnections(project?.id).then(setConnections).catch(() => undefined)
     }
   }
 
@@ -6893,17 +6474,19 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
 
     try {
       const result = await window.forgeDesk.testServiceConnection(connection.id)
-      setAllServices(await window.forgeDesk.listAllProjectServices())
+      setAllServices(await (project ? window.forgeDesk.listProjectServices(project.id) : window.forgeDesk.listAllProjectServices()))
       if (project) {
         setServices(await window.forgeDesk.listProjectServices(project.id))
       } else {
         setServices(await window.forgeDesk.listAllProjectServices())
       }
+      window.dispatchEvent(new CustomEvent('project-services-changed', { detail: project?.id }))
       message.success(result.message)
     } catch (error) {
       message.error(getErrorMessage(error))
     } finally {
       setWorkingConnectionId(null)
+      void window.forgeDesk.listServiceConnections(project?.id).then(setConnections).catch(() => undefined)
     }
   }
 
@@ -6925,6 +6508,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
           await window.forgeDesk.deleteServiceConnection(connection.id)
           setDetailServiceId(null)
           await loadServiceSettings()
+          window.dispatchEvent(new CustomEvent('project-services-changed', { detail: project?.id }))
           message.success('平台连接已删除')
         } catch (error) {
           message.error(getErrorMessage(error))
@@ -6933,39 +6517,6 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
         }
       }
     })
-  }
-
-  function openBindingModal(provider?: ServiceProviderType): void {
-    bindingForm.resetFields()
-    setBindingProvider(provider ?? null)
-    setBindingModalOpen(true)
-  }
-
-  async function saveServiceBinding(): Promise<void> {
-    if (!window.forgeDesk || !project) {
-      return
-    }
-
-    const values = await bindingForm.validateFields()
-    setSavingBinding(true)
-
-    try {
-      setServices(
-        await window.forgeDesk.bindProjectService({
-          projectId: project.id,
-          serviceId: values.serviceId,
-          repositoryId: values.repositoryId
-        })
-      )
-      setBindingModalOpen(false)
-      setBindingProvider(null)
-      bindingForm.resetFields()
-      message.success('服务已绑定到当前项目')
-    } catch (error) {
-      message.error(getErrorMessage(error))
-    } finally {
-      setSavingBinding(false)
-    }
   }
 
   function openServiceModal(service?: ProjectService, provider?: ServiceProviderType): void {
@@ -7036,13 +6587,14 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
     setSavingRailwayProjectAlias(true)
 
     try {
-      const nextAllServices = await window.forgeDesk.saveServiceExternalProjectAlias({
+      const nextServices = await window.forgeDesk.saveServiceExternalProjectAlias({
+        projectId: project?.id,
         provider: 'railway',
         externalProjectId: editingRailwayProjectGroup.externalProjectId,
         alias: values.alias
       })
-      setAllServices(nextAllServices)
-      setServices(project ? await window.forgeDesk.listProjectServices(project.id) : nextAllServices)
+      setAllServices(nextServices)
+      setServices(project ? await window.forgeDesk.listProjectServices(project.id) : nextServices)
       setEditingRailwayProjectGroup(null)
       railwayProjectAliasForm.resetFields()
       message.success('Railway 项目显示名已保存')
@@ -7096,10 +6648,11 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
         const existing = current.some((item) => item.id === service.id)
         return existing ? current.map((item) => (item.id === service.id ? service : item)) : [...current, service]
       })
-      setAllServices(await window.forgeDesk.listAllProjectServices())
+      setAllServices(await (project ? window.forgeDesk.listProjectServices(project.id) : window.forgeDesk.listAllProjectServices()))
       setServiceModalOpen(false)
       setEditingService(null)
       serviceForm.resetFields()
+      window.dispatchEvent(new CustomEvent('project-services-changed', { detail: project?.id }))
       message.success('服务配置已保存')
     } catch (error) {
       message.error(getErrorMessage(error))
@@ -7110,12 +6663,12 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
 
   const connectionColumns: ColumnsType<ServiceConnection> = [
     { title: '平台', dataIndex: 'provider', key: 'provider', width: 110, render: (provider) => <Tag>{getServiceProviderLabel(provider)}</Tag> },
-    { title: '连接', dataIndex: 'name', key: 'name', render: (name) => <Typography.Text strong>{name}</Typography.Text> },
+    { title: '连接', dataIndex: 'name', key: 'name', render: (name) => <TableText value={name} strong /> },
     {
-      title: 'Token',
+      title: '认证',
       key: 'token',
       width: 110,
-      render: (_, connection) => <Tag color={connection.tokenConfigured ? 'green' : 'red'}>{connection.tokenConfigured ? '已配置' : '未配置'}</Tag>
+      render: (_, connection) => <Tag color={connection.tokenConfigured ? 'green' : 'red'}>{connection.authMethod === 'oauth' ? connection.tokenConfigured ? 'OAuth 已登录' : '需要重新登录' : connection.tokenConfigured ? '已配置' : '未配置'}</Tag>
     },
     {
       title: '范围',
@@ -7125,7 +6678,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
         connection.provider === 'vercel' ? (
           <TableText value={connection.teamId || 'Personal'} />
         ) : (
-          <TableText value={connection.railwayTokenType === 'project' ? 'Project Token' : connection.workspaceId || connection.railwayTokenType} />
+          <TableText value={connection.authMethod === 'oauth' ? connection.oauth?.accountName || 'OAuth 所选项目' : connection.railwayTokenType === 'project' ? 'Project Token' : connection.workspaceId || connection.railwayTokenType} />
         )
     },
     {
@@ -7340,503 +6893,415 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
 
   const connectionProvider = Form.useWatch('provider', connectionForm) ?? editingConnection?.provider ?? 'vercel'
   const connectionRailwayTokenType = Form.useWatch('railwayTokenType', connectionForm) ?? editingConnection?.railwayTokenType ?? 'workspace'
+  const connectionAuthMethod = Form.useWatch('authMethod', connectionForm) ?? editingConnection?.authMethod ?? 'token'
   const connectionGuide = getServiceProviderGuide(connectionProvider)
   const serviceProvider = Form.useWatch('provider', serviceForm) ?? editingService?.provider ?? 'vercel'
   const serviceGuide = getServiceProviderGuide(serviceProvider)
-  const boundServiceIds = new Set(services.map((service) => service.id))
   const connectionSections = createServiceProviderSections(connections)
   const serviceSections = createServiceProviderSections(services)
-  const providerOverview = createServiceProviderOverview(connections, services)
-  const visibleConnectionSections = selectedServiceProvider
-    ? connectionSections.filter((section) => section.provider === selectedServiceProvider)
-    : connectionSections
-  const visibleServiceSections = selectedServiceProvider
-    ? serviceSections.filter((section) => section.provider === selectedServiceProvider)
-    : serviceSections
-  const selectedServiceProviderLabel = selectedServiceProvider ? getServiceProviderLabel(selectedServiceProvider) : ''
   const detailService = detailServiceId
     ? services.find((service) => service.id === detailServiceId) ?? allServices.find((service) => service.id === detailServiceId) ?? null
     : null
-  const bindableServices = allServices.filter((service) => !boundServiceIds.has(service.id))
-  const bindableServiceOptions = bindableServices
-    .filter((service) => !bindingProvider || service.provider === bindingProvider)
-    .map((service) => ({
-      label: `${getServiceProviderLabel(service.provider)} · ${service.name}`,
-      value: service.id
-    }))
+  if (!project) return <Alert type="info" showIcon message="平台连接由各项目自行管理" description="进入项目 → 项目设置 → 运行配置，配置 Vercel / Railway Token、同步并管理服务。" />
 
   return (
-    <Space direction="vertical" size={16} className="project-service-settings">
-      {!isProjectMode && !selectedServiceProvider ? (
-        <div className="service-provider-entry-grid">
-          {providerOverview.map((entry) => (
-            <button key={entry.provider} type="button" className="service-provider-entry-card" onClick={() => setSelectedServiceProvider(entry.provider)}>
-              <div className="service-provider-entry-heading">
-                <Tag>{entry.label}</Tag>
-                <Typography.Title level={4}>{entry.label}</Typography.Title>
-              </div>
-              <div className="service-provider-entry-stats">
-                <Statistic title="平台连接" value={entry.connectionCount} />
-                <Statistic title="服务" value={entry.serviceCount} />
-              </div>
-              <span className="service-provider-entry-action">
-                进入 <ArrowRightOutlined />
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : (
-        <>
-          {isProjectMode ? (
-            <Alert
-              type="info"
-              showIcon
-              message="先配置连接，再绑定平台项目"
-              description="Vercel / Railway Token 在服务中心维护；同步后可以把多个 Vercel 或 Railway 项目逐个绑定到当前项目，项目设置这里只管理实际归属关系。"
-            />
-          ) : (
-            <>
-              <div className="module-back-row">
-                <ModuleBackButton label="平台入口" onClick={() => setSelectedServiceProvider(null)} />
-              </div>
-              <div className="service-provider-detail-heading">
-                <Space direction="vertical" size={2}>
-                  <Space size={8} wrap>
-                    <Tag>{selectedServiceProviderLabel}</Tag>
-                    <Typography.Title level={4}>{selectedServiceProviderLabel} 服务详情</Typography.Title>
-                  </Space>
-                  <Typography.Text type="secondary">配置说明、平台连接和同步服务都在这里维护。</Typography.Text>
+    <Space id="project-service-settings" direction="vertical" size={16} className="project-service-settings">
+      <Alert type="info" showIcon message="当前项目的平台连接" description="在这里配置当前项目的 Vercel / Railway Token。保存后点击同步，服务会自动加入当前项目。" />
+      <div className="remote-manager-toolbar service-settings-toolbar">
+        <Typography.Title level={4}>平台连接与凭据</Typography.Title>
+        <Button icon={<ReloadOutlined />} loading={syncingConnectionId === 'all'} disabled={connections.length === 0} onClick={() => syncConnection()}>同步当前项目</Button>
+      </div>
+      <div className="service-provider-section-list">
+        {connectionSections.map((section) => (
+          <div key={section.provider} className="service-provider-section">
+            <div className="service-provider-section-heading">
+              <Space size={8} wrap><Tag>{section.label}</Tag><Typography.Text strong>{section.label} 平台连接</Typography.Text><Typography.Text type="secondary">{section.items.length} 个连接</Typography.Text></Space>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => openConnectionModal(undefined, section.provider)}>配置 {section.label} Token / 连接</Button>
+            </div>
+            <Table rowKey="id" size="small" loading={loading} columns={connectionColumns} dataSource={section.items} pagination={false} scroll={{ x: 920 }} locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`当前项目尚未配置 ${section.label} Token / 连接`} /> }} />
+          </div>
+        ))}
+      </div>
+      <div className="remote-manager-toolbar service-settings-toolbar"><Typography.Title level={4}>项目服务</Typography.Title></div>
+      <div className="service-provider-section-list">
+        {serviceSections.map((section) => {
+          const railwayGroups = section.provider === 'railway' ? createRailwayProjectEnvironmentGroups(section.items) : []
+
+          return (
+            <div key={section.provider} className="service-provider-section">
+              <div className="service-provider-section-heading">
+                <Space size={8} wrap>
+                  <Tag>{section.label}</Tag>
+                  <Typography.Text strong>{section.label} 服务</Typography.Text>
+                  <Typography.Text type="secondary">{section.items.length} 个服务</Typography.Text>
                 </Space>
-              </div>
-
-              <div className="service-guide-grid service-guide-grid-single">
-                {selectedServiceProvider ? <ServiceProviderGuidePanel provider={selectedServiceProvider} /> : null}
-              </div>
-
-              <div className="remote-manager-toolbar service-settings-toolbar">
-                <Typography.Title level={4}>平台连接</Typography.Title>
                 <Space wrap>
-                  <Button icon={<ReloadOutlined />} loading={syncingConnectionId === 'all'} disabled={connections.length === 0} onClick={() => syncConnection()}>
-                    同步全部
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => openServiceModal(undefined, section.provider)}>
+                    手动添加服务
                   </Button>
                 </Space>
               </div>
-              <div className="service-provider-section-list">
-                {visibleConnectionSections.map((section) => (
-                  <div key={section.provider} className="service-provider-section">
-                    <div className="service-provider-section-heading">
-                      <Space size={8} wrap>
-                        <Tag>{section.label}</Tag>
-                        <Typography.Text strong>{section.label} 平台连接</Typography.Text>
-                        <Typography.Text type="secondary">{section.items.length} 个连接</Typography.Text>
-                      </Space>
-                      <Button type="primary" icon={<PlusOutlined />} onClick={() => openConnectionModal(undefined, section.provider)}>
-                        新增 {section.label} 连接
-                      </Button>
-                    </div>
-                    <Table
-                      rowKey="id"
-                      size="small"
-                      loading={loading}
-                      columns={connectionColumns}
-                      dataSource={section.items}
-                      pagination={false}
-                      scroll={{ x: 920 }}
-                      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={`暂无 ${section.label} 连接`} /> }}
-                    />
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-
-          <div className="remote-manager-toolbar service-settings-toolbar">
-            <Typography.Title level={4}>{isProjectMode ? '已绑定服务' : `${selectedServiceProviderLabel} 服务`}</Typography.Title>
-          </div>
-          <div className="service-provider-section-list">
-            {visibleServiceSections.map((section) => {
-              const bindableCount = bindableServices.filter((service) => service.provider === section.provider).length
-              const railwayGroups = section.provider === 'railway' ? createRailwayProjectEnvironmentGroups(section.items) : []
-
-              return (
-                <div key={section.provider} className="service-provider-section">
-                  <div className="service-provider-section-heading">
-                    <Space size={8} wrap>
-                      <Tag>{section.label}</Tag>
-                      <Typography.Text strong>{section.label} 服务</Typography.Text>
-                      <Typography.Text type="secondary">{section.items.length} 个服务</Typography.Text>
-                    </Space>
-                    <Space wrap>
-                      {isProjectMode ? (
-                        <Button icon={<LinkOutlined />} disabled={bindableCount === 0} onClick={() => openBindingModal(section.provider)}>
-                          绑定已有服务
-                        </Button>
-                      ) : null}
-                      <Button type="primary" icon={<PlusOutlined />} onClick={() => openServiceModal(undefined, section.provider)}>
-                        {isProjectMode ? '新增并绑定' : `新增 ${section.label} 服务`}
-                      </Button>
-                    </Space>
-                  </div>
-                  {section.provider === 'railway' ? (
-                    railwayGroups.length > 0 ? (
-                      <Collapse
-                        className="railway-project-service-tree"
-                        items={railwayGroups.map((projectGroup) => ({
-                          key: projectGroup.id,
-                          label: (
-                            <Space size={8} wrap>
-                              <Typography.Text strong>{projectGroup.name}</Typography.Text>
-                              {projectGroup.alias ? <Tag color="purple">自定义</Tag> : null}
-                              <Tag>{projectGroup.environments.length} 环境</Tag>
-                              <Typography.Text type="secondary">{projectGroup.serviceCount} 个服务</Typography.Text>
-                              <Button
+              {section.provider === 'railway' ? (
+                railwayGroups.length > 0 ? (
+                  <Collapse
+                    className="railway-project-service-tree"
+                    items={railwayGroups.map((projectGroup) => ({
+                      key: projectGroup.id,
+                      label: (
+                        <Space size={8} wrap>
+                          <Typography.Text strong>{projectGroup.name}</Typography.Text>
+                          {projectGroup.alias ? <Tag color="purple">自定义</Tag> : null}
+                          <Tag>{projectGroup.environments.length} 环境</Tag>
+                          <Typography.Text type="secondary">{projectGroup.serviceCount} 个服务</Typography.Text>
+                          <Button
+                            size="small"
+                            icon={<EditOutlined />}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              openRailwayProjectAliasModal(projectGroup)
+                            }}
+                          >
+                            重命名
+                          </Button>
+                        </Space>
+                      ),
+                      children: (
+                        <Collapse
+                          ghost
+                          className="railway-environment-service-tree"
+                          items={projectGroup.environments.map((environmentGroup) => ({
+                            key: `${projectGroup.id}:${environmentGroup.id}`,
+                            label: (
+                              <Space size={8} wrap>
+                                <Tag color="blue">{environmentGroup.name}</Tag>
+                                <Typography.Text type="secondary">{environmentGroup.services.length} 个服务</Typography.Text>
+                              </Space>
+                            ),
+                            children: (
+                              <Table
+                                rowKey="id"
                                 size="small"
-                                icon={<EditOutlined />}
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  openRailwayProjectAliasModal(projectGroup)
-                                }}
-                              >
-                                重命名
-                              </Button>
-                            </Space>
-                          ),
-                          children: (
-                            <Collapse
-                              ghost
-                              className="railway-environment-service-tree"
-                              items={projectGroup.environments.map((environmentGroup) => ({
-                                key: `${projectGroup.id}:${environmentGroup.id}`,
-                                label: (
-                                  <Space size={8} wrap>
-                                    <Tag color="blue">{environmentGroup.name}</Tag>
-                                    <Typography.Text type="secondary">{environmentGroup.services.length} 个服务</Typography.Text>
-                                  </Space>
-                                ),
-                                children: (
-                                  <Table
-                                    rowKey="id"
-                                    size="small"
-                                    loading={loading}
-                                    columns={railwayEnvironmentServiceColumns(environmentGroup.name)}
-                                    dataSource={environmentGroup.services}
-                                    pagination={false}
-                                    onRow={(service) => ({
-                                      className: 'clickable-table-row',
-                                      onClick: () => openServiceDetail(service)
-                                    })}
-                                    scroll={{ x: getRailwayEnvironmentServiceTableScrollX() }}
-                                  />
-                                )
-                              }))}
-                            />
-                          )
-                        }))}
+                                loading={loading}
+                                columns={railwayEnvironmentServiceColumns(environmentGroup.name)}
+                                dataSource={environmentGroup.services}
+                                pagination={false}
+                                onRow={(service) => ({
+                                  className: 'clickable-table-row',
+                                  onClick: () => openServiceDetail(service)
+                                })}
+                                scroll={{ x: getRailwayEnvironmentServiceTableScrollX() }}
+                              />
+                            )
+                          }))}
+                        />
+                      )
+                    }))}
+                  />
+                ) : (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={isProjectMode ? '配置 Railway 连接后点击同步，服务会自动加入当前项目' : '暂无 Railway 服务配置'} />
+                )
+              ) : (
+                <Table
+                  rowKey="id"
+                  size="small"
+                  loading={loading}
+                  columns={serviceColumns}
+                  dataSource={section.items}
+                  pagination={false}
+                  onRow={(service) => ({
+                    className: 'clickable-table-row',
+                    onClick: () => openServiceDetail(service)
+                  })}
+                  scroll={{ x: 980 }}
+                  locale={{
+                    emptyText: (
+                      <Empty
+                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                        description={isProjectMode ? `配置 ${section.label} 连接后点击同步，服务会自动加入当前项目` : `暂无 ${section.label} 服务配置`}
                       />
-                    ) : (
-                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={isProjectMode ? '当前项目还没有绑定 Railway 服务' : '暂无 Railway 服务配置'} />
                     )
-                  ) : (
-                    <Table
-                      rowKey="id"
-                      size="small"
-                      loading={loading}
-                      columns={serviceColumns}
-                      dataSource={section.items}
-                      pagination={false}
-                      onRow={(service) => ({
-                        className: 'clickable-table-row',
-                        onClick: () => openServiceDetail(service)
-                      })}
-                      scroll={{ x: 980 }}
-                      locale={{
-                        emptyText: (
-                          <Empty
-                            image={Empty.PRESENTED_IMAGE_SIMPLE}
-                            description={isProjectMode ? `当前项目还没有绑定 ${section.label} 服务` : `暂无 ${section.label} 服务配置`}
-                          />
-                        )
-                      }}
-                    />
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </>
-      )}
+                  }}
+                />
+              )}
+            </div>
+          )
+        })}
+      </div>
 
-      {!isProjectMode && !selectedServiceProvider ? null : (
-        <>
-          <ServiceDetailDrawer
-            service={detailService}
-            open={Boolean(detailService)}
-            onClose={() => setDetailServiceId(null)}
-            onServiceChange={updateServiceState}
-            onEdit={(service) => {
-              setDetailServiceId(null)
-              openServiceModal(service)
-            }}
-          />
+      <ServiceDetailDrawer
+        service={detailService}
+        open={Boolean(detailService)}
+        onClose={() => setDetailServiceId(null)}
+        onServiceChange={updateServiceState}
+        onEdit={(service) => {
+          setDetailServiceId(null)
+          openServiceModal(service)
+        }}
+      />
 
-          <Drawer
-            title={
-              serviceLogDrawer
-                ? `${serviceLogDrawer.service.name} / ${serviceLogDrawer.environment.name} ${serviceLogDrawer.mode === 'runtime' ? '运行日志' : '构建日志'}`
-                : '服务日志'
-            }
-            open={Boolean(serviceLogDrawer)}
-            width={760}
-            onClose={() => {
-              setServiceLogDrawer(null)
-              setServiceLogLines([])
-              setServiceLogError('')
-            }}
-          >
-            <Spin spinning={serviceLogLoading}>
-              {serviceLogError ? <Alert type="warning" showIcon message="日志暂不可用" description={serviceLogError} /> : null}
-              {!serviceLogError && serviceLogLines.length === 0 && !serviceLogLoading ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无日志" /> : null}
-              <Space direction="vertical" size={8} className="service-log-lines">
-                {serviceLogLines.map((line, index) => (
-                  <div key={`${line.timestamp}-${index}`} className="service-log-line">
-                    <Typography.Text type="secondary">{formatDateTime(line.timestamp)}</Typography.Text>
-                    <Tag>{line.level || 'log'}</Tag>
-                    <Typography.Text>{line.message || '-'}</Typography.Text>
-                  </div>
-                ))}
-              </Space>
-            </Spin>
-          </Drawer>
+      <Drawer
+        title={
+          serviceLogDrawer
+            ? `${serviceLogDrawer.service.name} / ${serviceLogDrawer.environment.name} ${serviceLogDrawer.mode === 'runtime' ? '运行日志' : '构建日志'}`
+            : '服务日志'
+        }
+        open={Boolean(serviceLogDrawer)}
+        width={760}
+        onClose={() => {
+          setServiceLogDrawer(null)
+          setServiceLogLines([])
+          setServiceLogError('')
+        }}
+      >
+        <Spin spinning={serviceLogLoading}>
+          {serviceLogError ? <Alert type="warning" showIcon message="日志暂不可用" description={serviceLogError} /> : null}
+          {!serviceLogError && serviceLogLines.length === 0 && !serviceLogLoading ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无日志" /> : null}
+          <Space direction="vertical" size={8} className="service-log-lines">
+            {serviceLogLines.map((line, index) => (
+              <div key={`${line.timestamp}-${index}`} className="service-log-line">
+                <Typography.Text type="secondary">{formatDateTime(line.timestamp)}</Typography.Text>
+                <Tag>{line.level || 'log'}</Tag>
+                <Typography.Text>{line.message || '-'}</Typography.Text>
+              </div>
+            ))}
+          </Space>
+        </Spin>
+      </Drawer>
 
-          <Modal
-            title={editingRailwayProjectGroup ? `重命名 Railway 项目：${editingRailwayProjectGroup.externalProjectName || editingRailwayProjectGroup.externalProjectId}` : '重命名 Railway 项目'}
-            open={Boolean(editingRailwayProjectGroup)}
-            okText="保存"
-            cancelText="取消"
-            confirmLoading={savingRailwayProjectAlias}
-            onOk={saveRailwayProjectAlias}
-            onCancel={() => {
-              setEditingRailwayProjectGroup(null)
-              railwayProjectAliasForm.resetFields()
-            }}
-          >
-            <Form form={railwayProjectAliasForm} layout="vertical">
-              <Form.Item name="alias" label="本地显示名" extra="只影响 ForgeDesk 里的显示，不会修改 Railway 项目名称；留空会恢复同步名称或 Project ID。">
-                <Input placeholder={editingRailwayProjectGroup?.externalProjectName || editingRailwayProjectGroup?.externalProjectId || '例如 数据中心'} />
-              </Form.Item>
-            </Form>
-          </Modal>
+      <Modal
+        title={editingRailwayProjectGroup ? `重命名 Railway 项目：${editingRailwayProjectGroup.externalProjectName || editingRailwayProjectGroup.externalProjectId}` : '重命名 Railway 项目'}
+        open={Boolean(editingRailwayProjectGroup)}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={savingRailwayProjectAlias}
+        onOk={saveRailwayProjectAlias}
+        onCancel={() => {
+          setEditingRailwayProjectGroup(null)
+          railwayProjectAliasForm.resetFields()
+        }}
+      >
+        <Form form={railwayProjectAliasForm} layout="vertical">
+          <Form.Item name="alias" label="本地显示名" extra="只影响 ForgeDesk 里的显示，不会修改 Railway 项目名称；留空会恢复同步名称或 Project ID。">
+            <Input placeholder={editingRailwayProjectGroup?.externalProjectName || editingRailwayProjectGroup?.externalProjectId || '例如 数据中心'} />
+          </Form.Item>
+        </Form>
+      </Modal>
 
-          <Modal
-            title={bindingProvider ? `绑定 ${getServiceProviderLabel(bindingProvider)} 服务` : '绑定已有服务'}
-            open={bindingModalOpen}
-            okText="绑定"
-            cancelText="取消"
-            confirmLoading={savingBinding}
-            onOk={saveServiceBinding}
-            onCancel={() => {
-              setBindingModalOpen(false)
-              setBindingProvider(null)
-              bindingForm.resetFields()
-            }}
-          >
-            <Form form={bindingForm} layout="vertical">
-              <Form.Item name="serviceId" label="服务" rules={[{ required: true, message: '请选择服务' }]}>
+      <Modal
+        title={editingConnection ? `编辑连接：${editingConnection.name}` : '新增服务连接'}
+        open={connectionModalOpen}
+        okText={connectionProvider === 'railway' && connectionAuthMethod === 'oauth' ? '登录并保存' : '保存'}
+        cancelText="取消"
+        confirmLoading={savingConnection}
+        onOk={saveConnection}
+        onCancel={() => {
+          if (savingConnection) void window.forgeDesk?.cancelRailwayOAuth().catch((error) => message.error(getErrorMessage(error)))
+          setConnectionModalOpen(false)
+          setEditingConnection(null)
+          connectionForm.resetFields()
+        }}
+      >
+        <Form form={connectionForm} layout="vertical">
+          <Row gutter={[12, 0]}>
+            <Col span={12}>
+              <Form.Item name="provider" label="平台" rules={[{ required: true, message: '请选择平台' }]}>
                 <Select
-                  showSearch
-                  placeholder="选择服务中心里的服务"
-                  options={bindableServiceOptions}
-                  optionFilterProp="label"
-                  notFoundContent={bindingProvider ? `没有可绑定的 ${getServiceProviderLabel(bindingProvider)} 服务` : '没有可绑定的服务'}
+                  disabled={savingConnection}
+                  options={[
+                    { label: 'Vercel', value: 'vercel' },
+                    { label: 'Railway', value: 'railway' }
+                  ]}
                 />
               </Form.Item>
-              <Form.Item name="repositoryId" label="关联仓库">
-                <Select allowClear options={createRepositorySelectOptions(repositories)} />
+            </Col>
+            <Col span={12}>
+              <Form.Item name="name" label="连接名称" rules={[{ required: true, message: '请输入连接名称' }]}>
+                <Input disabled={savingConnection} placeholder="Production" />
               </Form.Item>
-            </Form>
-          </Modal>
-
-          <Modal
-            title={editingConnection ? `编辑连接：${editingConnection.name}` : '新增服务连接'}
-            open={connectionModalOpen}
-            okText="保存"
-            cancelText="取消"
-            confirmLoading={savingConnection}
-            onOk={saveConnection}
-            onCancel={() => {
-              setConnectionModalOpen(false)
-              setEditingConnection(null)
-              connectionForm.resetFields()
-            }}
-          >
-            <Form form={connectionForm} layout="vertical">
+            </Col>
+          </Row>
+          {connectionProvider === 'railway' && (
+            <Form.Item name="authMethod" label="认证方式">
+              <Select options={[{ label: 'Railway OAuth 登录', value: 'oauth' }, { label: 'API Token', value: 'token' }]} disabled={savingConnection} />
+            </Form.Item>
+          )}
+          {connectionProvider === 'railway' && connectionAuthMethod === 'oauth' ? (
+            <>
+              <Form.Item name="clientId" label="Native Client ID" rules={[{ required: true, whitespace: true, message: '请输入 Railway Native Client ID' }]}>
+                <Input disabled={savingConnection} placeholder="Workspace → Developer → Native OAuth App" />
+              </Form.Item>
+              <Alert type="info" showIcon message="使用系统浏览器登录 Railway" description={
+                <Space direction="vertical">
+                  <Typography.Text>由 Workspace 管理员注册 Native 应用，将以下地址完整登记为 Redirect URI。登录时选择允许 ForgeDesk 管理的项目。</Typography.Text>
+                  <Typography.Text code copyable>{railwayOAuthRedirectUri}</Typography.Text>
+                  <Typography.Link href={connectionGuide.oauthRegistrationUrl} target="_blank" rel="noreferrer">Native 应用注册指引</Typography.Link>
+                  {savingConnection && <Typography.Text>正在等待浏览器授权，可点击“取消”终止登录。</Typography.Text>}
+                  {editingConnection?.oauth && <Typography.Text>{editingConnection.oauth.status === 'connected' ? `已登录：${editingConnection.oauth.accountName}` : '需要重新登录'}{editingConnection.oauth.status === 'connected' && !editingConnection.oauth.persistent ? '（当前会话有效，重启后需登录）' : ''}</Typography.Text>}
+                  {editingConnection?.authMethod === 'oauth' && (
+                    <Button disabled={savingConnection} onClick={async () => {
+                      try {
+                        const updated = await window.forgeDesk.disconnectRailwayOAuth(editingConnection.id)
+                        setEditingConnection(updated)
+                        await loadServiceSettings()
+                        message.success('OAuth 已断开，服务绑定已保留')
+                      } catch (error) { message.error(getErrorMessage(error)) }
+                    }}>断开 OAuth</Button>
+                  )}
+                </Space>
+              } />
+            </>
+          ) : <>
+            <Form.Item name="token" label="Token">
+              <Input.Password placeholder={editingConnection?.tokenConfigured ? '已保存，留空不变' : '平台 API Token'} />
+            </Form.Item>
+            <Alert
+              className="service-guide-alert"
+              type="info"
+              showIcon
+              message={`${connectionGuide.title} 配置提示`}
+              description={
+                <Space direction="vertical" size={8}>
+                  {connectionGuide.steps.slice(0, connectionProvider === 'railway' ? 2 : 1).map((step) => (
+                    <Typography.Text key={step}>{step}</Typography.Text>
+                  ))}
+                  <Space wrap>
+                    <Button size="small" icon={<LinkOutlined />} href={connectionGuide.primaryTokenUrl} target="_blank" rel="noreferrer">
+                      打开 Token 页面
+                    </Button>
+                    <Button size="small" href={connectionGuide.docsUrl} target="_blank" rel="noreferrer">
+                      打开 API 文档
+                    </Button>
+                  </Space>
+                </Space>
+              }
+            />
+            {connectionProvider === 'vercel' ? (
+              <Form.Item name="teamId" label="Vercel Team ID">
+                <Input placeholder="团队项目填写 team_xxx，个人项目可留空" />
+              </Form.Item>
+            ) : (
               <Row gutter={[12, 0]}>
                 <Col span={12}>
-                  <Form.Item name="provider" label="平台" rules={[{ required: true, message: '请选择平台' }]}>
+                  <Form.Item name="railwayTokenType" label="Railway Token 类型">
                     <Select
                       options={[
-                        { label: 'Vercel', value: 'vercel' },
-                        { label: 'Railway', value: 'railway' }
+                        { label: 'Workspace', value: 'workspace' },
+                        { label: 'Account', value: 'account' },
+                        { label: 'Project', value: 'project' }
                       ]}
                     />
                   </Form.Item>
                 </Col>
                 <Col span={12}>
-                  <Form.Item name="name" label="连接名称" rules={[{ required: true, message: '请输入连接名称' }]}>
-                    <Input placeholder="Production" />
+                  <Form.Item
+                    name="workspaceId"
+                    label="Workspace ID"
+                    rules={
+                      connectionProvider === 'railway' && connectionRailwayTokenType === 'workspace'
+                        ? [{ required: true, message: 'Workspace Token 需要填写 Workspace ID' }]
+                        : []
+                    }
+                    extra={
+                      connectionRailwayTokenType === 'account'
+                        ? '不填时会同步个人项目并尝试发现 Workspace；如果同步不到服务，请填写目标 Workspace ID。'
+                        : undefined
+                    }
+                  >
+                    <Input
+                      placeholder={
+                        connectionRailwayTokenType === 'workspace'
+                          ? 'Workspace Token 必填'
+                          : connectionRailwayTokenType === 'account'
+                            ? '个人项目可留空，Workspace 项目建议填写'
+                            : 'Project Token 可留空'
+                      }
+                    />
                   </Form.Item>
                 </Col>
               </Row>
-              <Form.Item name="token" label="Token">
-                <Input.Password placeholder={editingConnection?.tokenConfigured ? '已保存，留空不变' : '平台 API Token'} />
+            )}
+          </>}
+        </Form>
+      </Modal>
+
+      <Modal
+        title={editingService ? `编辑服务：${editingService.name}` : '新增服务'}
+        open={serviceModalOpen}
+        okText="保存"
+        cancelText="取消"
+        confirmLoading={savingService}
+        onOk={saveService}
+        onCancel={() => {
+          setServiceModalOpen(false)
+          setEditingService(null)
+          serviceForm.resetFields()
+        }}
+      >
+        <Form form={serviceForm} layout="vertical">
+          <Row gutter={[12, 0]}>
+            <Col span={12}>
+              <Form.Item name="provider" label="平台" rules={[{ required: true, message: '请选择平台' }]}>
+                <Select
+                  options={[
+                    { label: 'Vercel', value: 'vercel' },
+                    { label: 'Railway', value: 'railway' }
+                  ]}
+                />
               </Form.Item>
-              <Alert
-                className="service-guide-alert"
-                type="info"
-                showIcon
-                message={`${connectionGuide.title} 配置提示`}
-                description={
-                  <Space direction="vertical" size={8}>
-                    {connectionGuide.steps.slice(0, connectionProvider === 'railway' ? 2 : 1).map((step) => (
-                      <Typography.Text key={step}>{step}</Typography.Text>
-                    ))}
-                    <Space wrap>
-                      <Button size="small" icon={<LinkOutlined />} href={connectionGuide.primaryTokenUrl} target="_blank" rel="noreferrer">
-                        打开 Token 页面
-                      </Button>
-                      <Button size="small" href={connectionGuide.docsUrl} target="_blank" rel="noreferrer">
-                        打开 API 文档
-                      </Button>
-                    </Space>
-                  </Space>
-                }
-              />
-              {connectionProvider === 'vercel' ? (
-                <Form.Item name="teamId" label="Vercel Team ID">
-                  <Input placeholder="团队项目填写 team_xxx，个人项目可留空" />
+            </Col>
+            <Col span={12}>
+              <Form.Item name="name" label="服务名称" rules={[{ required: true, message: '请输入服务名称' }]}>
+                <Input placeholder="web" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Alert
+            className="service-guide-alert"
+            type="info"
+            showIcon
+            message={`${serviceGuide.title} 服务配置提示`}
+            description={
+              <Space direction="vertical" size={8}>
+                <Typography.Text>
+                  {serviceProvider === 'railway'
+                    ? 'Railway 项目里可用 Cmd/Ctrl+K 复制 Project、Service 或 Environment ID；Project Token 也在项目设置的 Tokens 页面创建。'
+                    : 'Vercel 通常同步后会自动带出项目和域名；团队项目请先在连接里填写 Team ID。'}
+                </Typography.Text>
+                <Space wrap>
+                  <Button size="small" href={serviceGuide.dashboardUrl} target="_blank" rel="noreferrer">
+                    打开控制台
+                  </Button>
+                  {serviceGuide.projectTokenDocsUrl ? (
+                    <Button size="small" href={serviceGuide.projectTokenDocsUrl} target="_blank" rel="noreferrer">
+                      Project Token
+                    </Button>
+                  ) : null}
+                  <Button size="small" href={serviceGuide.docsUrl} target="_blank" rel="noreferrer">
+                    API 文档
+                  </Button>
+                </Space>
+              </Space>
+            }
+          />
+          <Row gutter={[12, 0]}>
+            <Col span={isProjectMode ? 12 : 24}>
+              <Form.Item name="connectionId" label="平台连接">
+                <Select
+                  allowClear
+                  options={connections
+                    .filter((connection) => connection.provider === serviceProvider)
+                    .map((connection) => ({ label: connection.name, value: connection.id }))}
+                />
+              </Form.Item>
+            </Col>
+            {isProjectMode ? (
+              <Col span={12}>
+                <Form.Item name="repositoryId" label="关联仓库">
+                  <Select allowClear options={createRepositorySelectOptions(repositories)} />
                 </Form.Item>
-              ) : (
-                <Row gutter={[12, 0]}>
-                  <Col span={12}>
-                    <Form.Item name="railwayTokenType" label="Railway Token 类型">
-                      <Select
-                        options={[
-                          { label: 'Workspace', value: 'workspace' },
-                          { label: 'Account', value: 'account' },
-                          { label: 'Project', value: 'project' }
-                        ]}
-                      />
-                    </Form.Item>
-                  </Col>
-                  <Col span={12}>
-                    <Form.Item
-                      name="workspaceId"
-                      label="Workspace ID"
-                      rules={
-                        connectionProvider === 'railway' && connectionRailwayTokenType === 'workspace'
-                          ? [{ required: true, message: 'Workspace Token 需要填写 Workspace ID' }]
-                          : []
-                      }
-                      extra={
-                        connectionRailwayTokenType === 'account'
-                          ? '不填时会同步个人项目并尝试发现 Workspace；如果同步不到服务，请填写目标 Workspace ID。'
-                          : undefined
-                      }
-                    >
-                      <Input
-                        placeholder={
-                          connectionRailwayTokenType === 'workspace'
-                            ? 'Workspace Token 必填'
-                            : connectionRailwayTokenType === 'account'
-                              ? '个人项目可留空，Workspace 项目建议填写'
-                              : 'Project Token 可留空'
-                        }
-                      />
-                    </Form.Item>
-                  </Col>
-                </Row>
-              )}
-            </Form>
-          </Modal>
-
-          <Modal
-            title={editingService ? `编辑服务：${editingService.name}` : '新增服务'}
-            open={serviceModalOpen}
-            okText="保存"
-            cancelText="取消"
-            confirmLoading={savingService}
-            onOk={saveService}
-            onCancel={() => {
-              setServiceModalOpen(false)
-              setEditingService(null)
-              serviceForm.resetFields()
-            }}
-          >
-            <Form form={serviceForm} layout="vertical">
-              <Row gutter={[12, 0]}>
-                <Col span={12}>
-                  <Form.Item name="provider" label="平台" rules={[{ required: true, message: '请选择平台' }]}>
-                    <Select
-                      options={[
-                        { label: 'Vercel', value: 'vercel' },
-                        { label: 'Railway', value: 'railway' }
-                      ]}
-                    />
-                  </Form.Item>
-                </Col>
-                <Col span={12}>
-                  <Form.Item name="name" label="服务名称" rules={[{ required: true, message: '请输入服务名称' }]}>
-                    <Input placeholder="web" />
-                  </Form.Item>
-                </Col>
-              </Row>
-              <Alert
-                className="service-guide-alert"
-                type="info"
-                showIcon
-                message={`${serviceGuide.title} 服务配置提示`}
-                description={
-                  <Space direction="vertical" size={8}>
-                    <Typography.Text>
-                      {serviceProvider === 'railway'
-                        ? 'Railway 项目里可用 Cmd/Ctrl+K 复制 Project、Service 或 Environment ID；Project Token 也在项目设置的 Tokens 页面创建。'
-                        : 'Vercel 通常同步后会自动带出项目和域名；团队项目请先在连接里填写 Team ID。'}
-                    </Typography.Text>
-                    <Space wrap>
-                      <Button size="small" href={serviceGuide.dashboardUrl} target="_blank" rel="noreferrer">
-                        打开控制台
-                      </Button>
-                      {serviceGuide.projectTokenDocsUrl ? (
-                        <Button size="small" href={serviceGuide.projectTokenDocsUrl} target="_blank" rel="noreferrer">
-                          Project Token
-                        </Button>
-                      ) : null}
-                      <Button size="small" href={serviceGuide.docsUrl} target="_blank" rel="noreferrer">
-                        API 文档
-                      </Button>
-                    </Space>
-                  </Space>
-                }
-              />
-              <Row gutter={[12, 0]}>
-                <Col span={isProjectMode ? 12 : 24}>
-                  <Form.Item name="connectionId" label="平台连接">
-                    <Select
-                      allowClear
-                      options={connections
-                        .filter((connection) => connection.provider === serviceProvider)
-                        .map((connection) => ({ label: connection.name, value: connection.id }))}
-                    />
-                  </Form.Item>
-                </Col>
-                {isProjectMode ? (
-                  <Col span={12}>
-                    <Form.Item name="repositoryId" label="关联仓库">
-                      <Select allowClear options={createRepositorySelectOptions(repositories)} />
-                    </Form.Item>
-                  </Col>
-                ) : null}
-              </Row>
+              </Col>
+            ) : null}
+          </Row>
           <Row gutter={[12, 0]}>
             <Col span={12}>
               <Form.Item name="externalProjectId" label="平台项目 ID">
@@ -7869,8 +7334,6 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
           </Form.Item>
         </Form>
       </Modal>
-        </>
-      )}
     </Space>
   )
 }
@@ -8199,14 +7662,16 @@ function DeploymentApprovalModal({
 function ServiceDetailDrawer({
   service,
   open,
+  initialTab = 'environments',
   onClose,
   onServiceChange,
   onEdit
 }: {
   service: ProjectService | null
   open: boolean
+  initialTab?: string
   onClose: () => void
-  onServiceChange: (service: ProjectService) => void
+  onServiceChange: (service: ProjectService, options?: { healthOnly?: boolean }) => void
   onEdit: (service: ProjectService) => void
 }): JSX.Element {
   const [liveService, setLiveService] = useState<ProjectService | null>(null)
@@ -8238,14 +7703,14 @@ function ServiceDetailDrawer({
   const [envForm] = Form.useForm<VercelEnvVarForm>()
   const [domainForm] = Form.useForm<VercelDomainForm>()
 
-  function applyServiceUpdate(nextService: ProjectService): void {
+  function applyServiceUpdate(nextService: ProjectService, healthOnly = false): void {
     setLiveService(nextService)
-    onServiceChange(nextService)
+    onServiceChange(nextService, { healthOnly })
   }
 
   useEffect(() => {
     setLiveService(service)
-    setActiveTab('environments')
+    setActiveTab(initialTab)
     setLogEnvironment(null)
     setLogMode('build')
     setLogLines([])
@@ -8262,7 +7727,21 @@ function ServiceDetailDrawer({
     setEnvVarVisibleCount(serviceEnvVarInitialVisibleCount)
     setDomainModalOpen(false)
     setDomainConfig(null)
-  }, [service?.id, open])
+  }, [service?.id, open, initialTab])
+
+  useEffect(() => {
+    if (!open || !service?.projectId) return
+    let disposed = false
+    const projectId = service.projectId
+    const unsubscribe = window.forgeDesk.onProjectOperationsUpdated(id => {
+      if (id !== projectId) return
+      void window.forgeDesk.listProjectServices(projectId).then(services => {
+        const updated = services.find(item => item.id === service.id)
+        if (!disposed && updated) setLiveService(updated)
+      }).catch(() => undefined)
+    })
+    return () => { disposed = true; unsubscribe() }
+  }, [service?.id, service?.projectId, open])
 
   async function loadDeployments(): Promise<void> {
     if (!activeService || !window.forgeDesk || !getServiceProviderCapabilities(activeService.provider).canListDeployments) {
@@ -8575,7 +8054,7 @@ function ServiceDetailDrawer({
     }
   }
 
-  const summary = activeService ? createServiceDetailSummary(activeService) : null
+  const summary = activeService ? createServiceDetailSummary({ ...activeService, domains: activeService.domains.map(domain => isOperationsStale(domain.lastCheckedAt, Date.now(), domainHealthStaleMs) ? { ...domain, lastStatus: 'unknown' } : domain) }) : null
   const monitorableDomains = activeService ? getMonitorableServiceDomains(activeService) : []
   const serviceCapabilities = activeService ? getServiceProviderCapabilities(activeService.provider) : null
   const isVercel = activeService?.provider === 'vercel'
@@ -8893,13 +8372,13 @@ function ServiceDetailDrawer({
       key: 'status',
       width: 130,
       render: (_, domain) => {
-        const meta = getServiceMonitorStatusMeta(domain.lastStatus)
-        return <Badge status={meta.badgeStatus} text={meta.label} />
+        const health = domainHealth(domain)
+        return <Tag color={health.color}>{health.label}</Tag>
       }
     },
     { title: 'HTTP', key: 'statusCode', width: 90, render: (_, domain) => domain.lastStatusCode || '-' },
     { title: '响应时间', key: 'responseMs', width: 110, render: (_, domain) => (domain.lastResponseMs ? `${domain.lastResponseMs} ms` : '-') },
-    { title: '最后检查', key: 'lastCheckedAt', width: 180, render: (_, domain) => formatDateTime(domain.lastCheckedAt) },
+    { title: '最后检查', key: 'lastCheckedAt', width: 180, render: (_, domain) => domain.lastCheckedAt ? formatDateTime(domain.lastCheckedAt) : '尚未检查' },
     {
       title: '错误',
       key: 'lastError',
@@ -8940,7 +8419,8 @@ function ServiceDetailDrawer({
     <Drawer
       title={activeService ? `${activeService.name} 详情` : '服务详情'}
       open={open}
-      width={980}
+      rootClassName="service-detail-drawer-root"
+      width="min(980px, 100vw)"
       onClose={onClose}
       extra={activeService ? (
         <Button icon={<EditOutlined />} onClick={() => onEdit(activeService)}>
@@ -8968,6 +8448,7 @@ function ServiceDetailDrawer({
               {summary.generatedDomainCount > 0 ? `${summary.generatedDomainCount} 个${activeService.provider === 'railway' ? '可监控' : '已隐藏'}` : '-'}
             </Descriptions.Item>
           </Descriptions>
+          <ServiceHealthControls services={[activeService]} scope={{ serviceId: activeService.id, projectId: activeService.projectId || undefined }} onChecked={services => { const next = services.find(item => item.id === activeService.id); if (next) applyServiceUpdate(next, true) }} onConfigure={() => onEdit(activeService)} />
           <Tabs
             activeKey={activeTab}
             onChange={(key) => {
@@ -8982,7 +8463,7 @@ function ServiceDetailDrawer({
                 key: 'environments',
                 label: '环境部署',
                 children: (
-                  <Space direction="vertical" size={12} className="service-detail-tab">
+                  <Space direction="vertical" size={16} className="service-detail-tab">
                     <Table
                       rowKey="id"
                       size="small"
@@ -9038,7 +8519,7 @@ function ServiceDetailDrawer({
                 key: 'env',
                 label: '环境变量',
                 children: serviceCapabilities?.canReadEnvVars ? (
-                  <Space direction="vertical" size={12} className="service-detail-tab">
+                  <Space direction="vertical" size={16} className="service-detail-tab">
                     <div className="service-detail-toolbar">
                       <Typography.Title level={5}>环境变量</Typography.Title>
                       <Space>
@@ -9077,7 +8558,7 @@ function ServiceDetailDrawer({
                 key: 'domains',
                 label: '域名监控',
                 children: (
-                  <Space direction="vertical" size={12} className="service-detail-tab">
+                  <Space direction="vertical" size={16} className="service-detail-tab">
                     {serviceCapabilities?.canManageDomains ? (
                       <div className="service-detail-toolbar">
                         <Typography.Title level={5}>项目域名</Typography.Title>
@@ -9230,17 +8711,17 @@ function ServiceDetailDrawer({
 type ServiceCenterView = 'deployments' | 'services'
 
 function GlobalServiceCenterPanel({
-  onBack,
+  initialView = 'deployments',
   onSystemLog,
   onDeploymentRefreshActiveChange,
   onOpenSystemLog
 }: {
-  onBack?: () => void
+  initialView?: ServiceCenterView
   onSystemLog?: SystemLogHandler
   onDeploymentRefreshActiveChange?: (active: boolean) => void
   onOpenSystemLog?: () => void
 }): JSX.Element {
-  const [centerView, setCenterView] = useState<ServiceCenterView>(onBack ? 'services' : 'deployments')
+  const [centerView, setCenterView] = useState<ServiceCenterView>(initialView)
   const [services, setServices] = useState<ProjectService[]>([])
   const [deploymentsByServiceId, setDeploymentsByServiceId] = useState<Record<string, ServiceDeploymentSummary[]>>({})
   const [deploymentFilters, setDeploymentFilters] = useState<DeploymentDashboardFilters>({})
@@ -9625,15 +9106,10 @@ function GlobalServiceCenterPanel({
   }
   return (
     <div className="panel settings-module-panel">
-      {onBack ? (
-        <div className="module-back-row">
-          <ModuleBackButton label="返回总览" onClick={onBack} />
-        </div>
-      ) : null}
       <div className="settings-module-header">
         <Space direction="vertical" size={2}>
           <Typography.Title level={3}>服务中心</Typography.Title>
-          <Typography.Text type="secondary">实时查看部署状态，维护 Vercel / Railway Token、同步服务和自定义域名。</Typography.Text>
+          <Typography.Text type="secondary">汇总查看各项目的部署状态；平台连接和服务配置由各项目自行管理。</Typography.Text>
         </Space>
         <Space wrap>
           <Segmented
@@ -9641,7 +9117,7 @@ function GlobalServiceCenterPanel({
             onChange={(value) => setCenterView(value as ServiceCenterView)}
             options={[
               { label: 'Deployments', value: 'deployments' },
-              { label: '服务配置', value: 'services' }
+              { label: '配置入口说明', value: 'services' }
             ]}
           />
         </Space>
@@ -9931,9 +9407,15 @@ function getPreferredPushTarget(repository: Repository | null, status: GitWorksp
   return getRepositoryDefaultPushTarget(repository, status?.branch)
 }
 
-function createGitPushInput(remoteNames: string[], branch: string, tagNames: string[] = []): GitPushInput {
-  const input = remoteNames.length > 1 ? { remotes: remoteNames, branch } : { remote: remoteNames[0], branch }
-  return tagNames.length > 0 ? { ...input, tagNames } : input
+function createGitPushInput(remoteNames: string[], branch: string, tagNames: string[] = [], targetBranch = branch): GitPushInput {
+  const normalizedTargetBranch = targetBranch.trim()
+
+  return {
+    ...(remoteNames.length > 1 ? { remotes: remoteNames } : { remote: remoteNames[0] }),
+    branch,
+    ...(normalizedTargetBranch && normalizedTargetBranch !== branch.trim() ? { targetBranch: normalizedTargetBranch } : {}),
+    ...(tagNames.length > 0 ? { tagNames } : {})
+  }
 }
 
 function GitCommitModal({
@@ -11562,14 +11044,19 @@ function RepositoryReleaseModal({ open, repositories, initialRepositoryId, onClo
 
 function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChanged, onStartTask }: GitActionModalProps & {
   initialRepositoryId?: string
-  onStartTask?: (input: { repository: Repository; remoteNames: string[]; branch: string; tagNames: string[] }) => void
+  onStartTask?: (input: ({ repository: Repository; remoteNames: string[] } & (
+    { mode: 'branch'; branch: string; targetBranch: string; tagNames: string[] }
+    | { mode: 'all-local-refs' }
+  ))) => void
 }): JSX.Element {
   const { updateRepository } = useForgeDeskStore()
   const [repositoryId, setRepositoryId] = useState(repositories[0]?.id ?? '')
   const pushModalWasOpenRef = useRef(false)
   const [status, setStatus] = useState<GitWorkspaceStatus | null>(null)
-  const [pushRemote, setPushRemote] = useState('origin')
+  const [pushRemote, setPushRemote] = useState<string[]>([])
+  const [pushMode, setPushMode] = useState<'branch' | 'all-local-refs'>('branch')
   const [pushBranch, setPushBranch] = useState('')
+  const [pushTargetBranch, setPushTargetBranch] = useState('')
   const [pushTagNames, setPushTagNames] = useState<string[]>([])
   const [tagRecommendation, setTagRecommendation] = useState<RepositoryReleaseTagRecommendation | null>(null)
   const [loadingStatus, setLoadingStatus] = useState(false)
@@ -11578,9 +11065,13 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
   const selectedRepository = repositories.find((repository) => repository.id === repositoryId) ?? repositories[0] ?? null
   const pushTargets = status?.pushTargets ?? selectedRepository?.pushTargets ?? []
   const pushableTargets = getPushableTargets(pushTargets)
-  const remoteOptions = createPushRemoteOptions(selectedRepository?.remotes ?? [], pushTargets)
+  const remoteOptions = createPushRemoteOptions(selectedRepository?.remotes ?? [], pushMode === 'branch' ? pushTargets : [])
   const currentBranch = getCurrentBranchName(selectedRepository, status)
-  const pushReady = Boolean(selectedRepository && pushBranch.trim() && (canPushSelection(pushRemote, pushTargets) || pushTagNames.length > 0))
+  const localBranches = createBranchOptions([...(selectedRepository?.branches ?? []), currentBranch])
+  const localTagCount = tagRecommendation?.localTagCount ?? 0
+  const pushReady = Boolean(selectedRepository && (pushMode === 'all-local-refs'
+    ? canPushAllLocalRefsSelection(pushRemote, selectedRepository.remotes, localBranches.length)
+    : canPushBranchSelection(pushRemote, selectedRepository.remotes, pushBranch, pushTargetBranch)))
   const tagOptions = createReleaseTagOptions(tagRecommendation)
 
   useEffect(() => {
@@ -11600,6 +11091,10 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
     const preferredRepositoryId = initialRepositoryId && repositories.some((repository) => repository.id === initialRepositoryId)
       ? initialRepositoryId
       : ''
+
+    if (!wasOpen) {
+      setPushMode('branch')
+    }
 
     setRepositoryId((current) => {
       if (!wasOpen && preferredRepositoryId) {
@@ -11642,8 +11137,9 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
       const nextStatus = await window.forgeDesk.getRepositoryWorkspaceStatus(selectedRepository.id)
       const target = getPreferredPushTarget(selectedRepository, nextStatus)
       setStatus(nextStatus)
-      setPushRemote(target.remote)
+      setPushRemote(getDefaultPushRemoteSelection(selectedRepository.remotes))
       setPushBranch(target.branch)
+      setPushTargetBranch(target.branch)
     } catch (error) {
       message.error(getErrorMessage(error))
     } finally {
@@ -11658,10 +11154,15 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
 
     const target = getPreferredPushTarget(selectedRepository)
     setStatus(null)
-    setPushRemote(target.remote)
+    setPushRemote(getDefaultPushRemoteSelection(selectedRepository?.remotes ?? []))
     setPushBranch(target.branch)
+    setPushTargetBranch(target.branch)
     refreshWorkspaceStatus()
   }, [open, selectedRepository?.id])
+
+  function getSelectedRemoteNames(): string[] {
+    return selectedRepository ? resolveSelectedPushRemoteNames(pushRemote, selectedRepository.remotes) : []
+  }
 
   async function pushBranchToRemote(): Promise<void> {
     if (!selectedRepository || !window.forgeDesk) {
@@ -11669,18 +11170,24 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
       return
     }
 
-    const remote = pushRemote.trim()
+    const remoteNames = getSelectedRemoteNames()
     const branch = pushBranch.trim()
+    const targetBranch = pushTargetBranch.trim()
 
-    const remoteNames = resolveSelectedPushRemoteNames(remote, selectedRepository.remotes)
+    if (pushMode === 'all-local-refs' && (remoteNames.length === 0 || localBranches.length === 0)) {
+      message.warning('请选择远端，且当前仓库至少需要一个本地分支')
+      return
+    }
 
-    if (remoteNames.length === 0 || !branch) {
-      message.warning('请选择远端并填写分支')
+    if (pushMode === 'branch' && (remoteNames.length === 0 || !branch || !targetBranch)) {
+      message.warning('请选择远端、源分支并填写目标分支')
       return
     }
 
     if (onStartTask) {
-      onStartTask({ repository: selectedRepository, remoteNames, branch, tagNames: pushTagNames })
+      onStartTask(pushMode === 'all-local-refs'
+        ? { repository: selectedRepository, remoteNames, mode: 'all-local-refs' }
+        : { repository: selectedRepository, remoteNames, mode: 'branch', branch, targetBranch, tagNames: pushTagNames })
       onClose()
       return
     }
@@ -11688,7 +11195,10 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
     setWorking(true)
 
     try {
-      const result = await window.forgeDesk.gitPush(selectedRepository.id, createGitPushInput(remoteNames, branch, pushTagNames))
+      const input: GitPushInput = pushMode === 'all-local-refs'
+        ? { mode: 'all-local-refs', remotes: remoteNames }
+        : createGitPushInput(remoteNames, branch, pushTagNames, targetBranch)
+      const result = await window.forgeDesk.gitPush(selectedRepository.id, input)
       updateRepository(result.repository)
       setStatus(result.status)
 
@@ -11697,7 +11207,9 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
         return
       }
 
-      const targetLabel = pushTagNames.length > 0 ? `分支和 ${pushTagNames.length} 个版本 Tag` : '分支'
+      const targetLabel = pushMode === 'all-local-refs'
+        ? `全部本地分支和 ${localTagCount} 个 Tag`
+        : pushTagNames.length > 0 ? `分支和 ${pushTagNames.length} 个版本 Tag` : '分支'
       message.success(remoteNames.length > 1 ? `${targetLabel}已推送到所有远端` : `${targetLabel}已推送`)
       await onChanged(result.repository)
       onClose()
@@ -11708,9 +11220,34 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
     }
   }
 
+  function requestPush(): void {
+    if (pushMode !== 'all-local-refs') {
+      void pushBranchToRemote()
+      return
+    }
+
+    const remoteNames = getSelectedRemoteNames()
+    const branchPreview = localBranches.slice(0, 8).map((option) => option.value).join('、')
+    const remainingBranchCount = Math.max(0, localBranches.length - 8)
+
+    Modal.confirm({
+      title: '确认推送全部本地引用？',
+      okText: '确认推送',
+      cancelText: '取消',
+      content: (
+        <Space direction="vertical" size={8}>
+          <Typography.Text>将把 {localBranches.length} 个本地分支和 {localTagCount} 个本地 Tag 推送到 {remoteNames.join('、')}。</Typography.Text>
+          <Typography.Text type="secondary">分支：{branchPreview || '—'}{remainingBranchCount > 0 ? ` 等 ${remainingBranchCount} 个` : ''}</Typography.Text>
+          <Typography.Text type="secondary">不会强制推送或删除远端分支；受保护分支和非快进冲突仍会由 Git/远端拒绝。</Typography.Text>
+        </Space>
+      ),
+      onOk: () => pushBranchToRemote()
+    })
+  }
+
   return (
     <Modal
-      title="推送分支与版本"
+      title="推送分支与引用"
       open={open}
       width="min(720px, calc(100vw - 48px))"
       onCancel={onClose}
@@ -11721,12 +11258,13 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
         <Button key="refresh" icon={<ReloadOutlined />} loading={loadingStatus} onClick={refreshWorkspaceStatus}>
           刷新状态
         </Button>,
-        <Button key="push" type="primary" icon={<UploadOutlined />} loading={working} disabled={!pushReady} onClick={pushBranchToRemote}>
+        <Button key="push" type="primary" icon={<UploadOutlined />} loading={working} disabled={!pushReady} onClick={requestPush}>
           推送
         </Button>
       ]}
     >
       <Space direction="vertical" size={14} className="git-action-modal">
+        {onStartTask && <Typography.Text type="secondary">推送将在后台执行，可继续发起其他推送；进度与结果可在底部 Git 任务中查看。</Typography.Text>}
         <Space wrap className="git-action-modal-toolbar">
           <Select
             value={selectedRepository?.id}
@@ -11734,32 +11272,82 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
             options={createRepositorySelectOptions(repositories)}
             onChange={setRepositoryId}
           />
-          {selectedRepository && <Tag color={pushableTargets.length > 0 ? 'orange' : 'default'}>{pushableTargets.reduce((sum, target) => sum + target.ahead, 0)} 个未推送提交</Tag>}
+          {pushMode === 'branch' && selectedRepository && <Tag color={pushableTargets.length > 0 ? 'orange' : 'default'}>当前分支 {pushableTargets.reduce((sum, target) => sum + target.ahead, 0)} 个未推送提交</Tag>}
           <Tag color={currentBranch ? 'blue' : 'default'}>当前分支：{currentBranch || '未检测'}</Tag>
         </Space>
-        <Space.Compact className="git-operation-compact">
-          <Select value={pushRemote} options={remoteOptions.length > 0 ? remoteOptions : [{ label: 'origin', value: 'origin' }]} onChange={setPushRemote} />
-          <Input value={pushBranch} placeholder={currentBranch || 'main'} onChange={(event) => setPushBranch(event.target.value)} />
-        </Space.Compact>
-        <Select
-          mode="tags"
-          value={pushTagNames}
-          options={tagOptions}
-          loading={loadingTagRecommendation}
-          placeholder="可选：同时推送版本 Tag，例如 v2.3.0"
-          tokenSeparators={[',']}
-          style={{ width: '100%' }}
-          onChange={(values) => setPushTagNames(Array.from(new Set(values.map((value) => value.trim()).filter(Boolean))))}
+        <Segmented
+          block
+          value={pushMode}
+          options={[
+            { label: '单一分支', value: 'branch' },
+            { label: '全部本地分支', value: 'all-local-refs' }
+          ]}
+          onChange={(value) => setPushMode(value as 'branch' | 'all-local-refs')}
         />
+        <div className="git-push-fields">
+          <label>
+            <Typography.Text type="secondary">目标远端</Typography.Text>
+          <Select
+            mode="multiple"
+            maxTagCount="responsive"
+            value={pushRemote}
+            options={remoteOptions.length > 0 ? remoteOptions : [{ label: 'origin', value: 'origin' }]}
+            onChange={(values) => setPushRemote(normalizePushRemoteSelection(values))}
+          />
+          </label>
+          {pushMode === 'branch' ? (
+            <>
+              <label>
+                <Typography.Text type="secondary">本地源分支</Typography.Text>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  value={pushBranch || undefined}
+                  placeholder="选择本地分支"
+                  options={localBranches}
+                  onChange={(branch) => {
+                    setPushBranch(branch)
+                    setPushTargetBranch(branch)
+                  }}
+                />
+              </label>
+              <label>
+                <Typography.Text type="secondary">远端目标分支</Typography.Text>
+                <Input value={pushTargetBranch} placeholder="目标分支" onChange={(event) => setPushTargetBranch(event.target.value)} />
+              </label>
+            </>
+          ) : (
+            <div className="git-push-all-refs-summary">
+              <Typography.Text strong>全部本地引用</Typography.Text>
+              <Typography.Text type="secondary">{localBranches.length} 个本地分支将按原名称推送，并推送全部 {localTagCount} 个本地 Tag。</Typography.Text>
+            </div>
+          )}
+        </div>
+        {pushMode === 'branch' ? (
+          <Select
+            mode="tags"
+            value={pushTagNames}
+            options={tagOptions}
+            loading={loadingTagRecommendation}
+            placeholder="可选：同时推送版本 Tag，例如 v2.3.0"
+            tokenSeparators={[',']}
+            style={{ width: '100%' }}
+            onChange={(values) => setPushTagNames(Array.from(new Set(values.map((value) => value.trim()).filter(Boolean))))}
+          />
+        ) : null}
         <Alert
           type={pushReady ? 'info' : 'warning'}
           showIcon
           message={
             pushReady
-              ? `将推送 ${selectedRepository?.name} 的 ${pushBranch || currentBranch}${pushTagNames.length > 0 ? `，以及版本 Tag：${pushTagNames.join('、')}` : ''} 到 ${pushRemote === PUSH_ALL_REMOTES_VALUE ? '所有远端' : pushRemote || 'origin'}`
-              : '当前分支没有待推送提交；选择版本 Tag 后仍可单独推送版本'
+              ? pushMode === 'all-local-refs'
+                ? `将推送 ${selectedRepository?.name} 的全部 ${localBranches.length} 个本地分支和 ${localTagCount} 个本地 Tag 到 ${pushRemote.includes(PUSH_ALL_REMOTES_VALUE) ? '所有远端' : pushRemote.join('、') || 'origin'}`
+                : `将推送 ${selectedRepository?.name} 的 ${pushBranch} → ${pushRemote.includes(PUSH_ALL_REMOTES_VALUE) ? '所有远端' : pushRemote.join('、') || 'origin'}/${pushTargetBranch}${pushTagNames.length > 0 ? `，以及版本 Tag：${pushTagNames.join('、')}` : ''}`
+              : pushMode === 'all-local-refs' ? '请选择远端，且当前仓库至少需要一个本地分支' : '请选择远端和本地源分支，并填写目标分支'
           }
-          description="版本 Tag 会明确列出后单独推送，不会推送全部本地标签。"
+          description={pushMode === 'all-local-refs'
+            ? '批量模式不执行强制推送或删除远端分支；点击推送后还会要求确认。'
+            : '版本 Tag 会明确列出后单独推送，不会推送全部本地标签。'}
         />
       </Space>
     </Modal>
@@ -11789,6 +11377,7 @@ function GitMergeModal({
   const [savingAiSettings, setSavingAiSettings] = useState(false)
   const [analyzing, setAnalyzing] = useState(false)
   const [merging, setMerging] = useState(false)
+  const [mergeError, setMergeError] = useState<GitErrorGuidance | null>(null)
   const [suggestingFilePath, setSuggestingFilePath] = useState<string | null>(null)
   const [previewSuggestion, setPreviewSuggestion] = useState<AiConflictSuggestion | null>(null)
   const [applyingSuggestion, setApplyingSuggestion] = useState(false)
@@ -11869,6 +11458,7 @@ function GitMergeModal({
     const nextTarget = selectedRepository.currentBranch || selectedRepository.defaultBranch
     setStatus(null)
     setAnalysis(null)
+    setMergeError(null)
     setPreviewSuggestion(null)
     setTargetBranch(nextTarget)
     setSourceBranch(chooseDefaultSource(selectedRepository, nextTarget))
@@ -11881,6 +11471,7 @@ function GitMergeModal({
     }
 
     setMerging(true)
+    setMergeError(null)
 
     try {
       const result = await window.forgeDesk.gitMerge(selectedRepository.id, { source: nextAnalysis.source })
@@ -11899,10 +11490,12 @@ function GitMergeModal({
       if (result.status.conflicts.length > 0) {
         message.warning('合并产生冲突，可以在弹窗里请求 AI 建议')
       } else {
-        message.warning(result.stderr || result.stdout || '合并没有完成，请查看提示')
+        setMergeError(createGitErrorGuidance(result.stderr || result.stdout || '合并没有完成，请查看提示', '合并分支'))
       }
+      setAnalysis(null)
     } catch (error) {
-      message.error(getErrorMessage(error))
+      setMergeError(createGitErrorGuidance(error, '合并分支'))
+      setAnalysis(null)
     } finally {
       setMerging(false)
     }
@@ -11935,6 +11528,7 @@ function GitMergeModal({
 
     setAnalyzing(true)
     setAnalysis(null)
+    setMergeError(null)
 
     try {
       const nextAnalysis = await window.forgeDesk.analyzeRepositoryMerge(selectedRepository.id, {
@@ -12084,10 +11678,10 @@ function GitMergeModal({
         >
           AI 设置
         </Button>,
-        <Button key="confirm" disabled={!analysis?.ok} loading={merging} onClick={() => analysis && confirmMerge(analysis)}>
+        <Button key="confirm" disabled={!analysis?.ok || analyzing || loadingStatus} loading={merging} onClick={() => analysis && confirmMerge(analysis)}>
           确认合并
         </Button>,
-        <Button key="analyze" type="primary" loading={analyzing} disabled={!sourceBranch || !targetBranch} onClick={analyzeMerge}>
+        <Button key="analyze" type="primary" loading={analyzing} disabled={!sourceBranch || !targetBranch || merging} onClick={analyzeMerge}>
           分析
         </Button>
       ]}
@@ -12131,6 +11725,8 @@ function GitMergeModal({
           </Typography.Text>
           {currentBranch && <Tag color={targetBranch === currentBranch ? 'blue' : 'orange'}>当前分支：{currentBranch}</Tag>}
         </div>
+
+        <GitErrorNotice guidance={mergeError} onClose={() => setMergeError(null)} />
 
         <Alert
           type={analysisType}
@@ -12218,8 +11814,9 @@ function GitMergeModal({
   )
 }
 
-function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JSX.Element {
-  const { updateRepository } = useForgeDeskStore()
+function GitWorkspacePanel({ repositories, compact = false }: { repositories: Repository[]; compact?: boolean }): JSX.Element {
+  const updateRepository = useForgeDeskStore(state => state.updateRepository)
+  const workspaceVisible = useWorkspaceVisible()
   const [aiSettingsForm] = Form.useForm<AiSettingsForm>()
   const [repositoryId, setRepositoryId] = useState(repositories[0]?.id ?? '')
   const [status, setStatus] = useState<GitWorkspaceStatus | null>(null)
@@ -12229,8 +11826,9 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
   const [tagRecommendation, setTagRecommendation] = useState<RepositoryReleaseTagRecommendation | null>(null)
   const [aiSettings, setAiSettings] = useState<AiSettingsView | null>(null)
   const [aiSettingsModalOpen, setAiSettingsModalOpen] = useState(false)
-  const [pushRemote, setPushRemote] = useState('origin')
+  const [pushRemote, setPushRemote] = useState<string[]>([])
   const [pushBranch, setPushBranch] = useState('')
+  const [pushTargetBranch, setPushTargetBranch] = useState('')
   const [pushTagNames, setPushTagNames] = useState<string[]>([])
   const [mergeSource, setMergeSource] = useState('')
   const [working, setWorking] = useState(false)
@@ -12271,7 +11869,8 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
       const target = getPreferredPushTarget(selectedRepository, nextStatus)
       setStatus(nextStatus)
       setPushBranch((current) => current || target.branch)
-      setPushRemote((current) => current || target.remote)
+      setPushTargetBranch((current) => current || target.branch)
+      setPushRemote((current) => current.length > 0 ? current : getDefaultPushRemoteSelection(selectedRepository.remotes))
     } catch (error) {
       message.error(getErrorMessage(error))
     } finally {
@@ -12361,15 +11960,19 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
     setPushTagNames([])
     setMergeSource('')
     const target = getPreferredPushTarget(selectedRepository)
-    setPushRemote(target.remote)
+    setPushRemote(getDefaultPushRemoteSelection(selectedRepository?.remotes ?? []))
     setPushBranch(target.branch)
+    setPushTargetBranch(target.branch)
 
-    if (selectedRepository) {
+  }, [selectedRepository?.id])
+
+  useEffect(() => {
+    if (workspaceVisible && selectedRepository) {
       void refreshWorkspaceAiSettings()
       refreshWorkspaceStatus()
       refreshReleaseTagRecommendation()
     }
-  }, [selectedRepository?.id])
+  }, [selectedRepository?.id, workspaceVisible])
 
   async function runGitWrite(action: () => Promise<GitOperationResult>, successText: string): Promise<void> {
     setWorking(true)
@@ -12381,7 +11984,8 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
       setSelectedPaths([])
       const target = getPreferredPushTarget(result.repository, result.status)
       setPushBranch(target.branch)
-      setPushRemote(target.remote)
+      setPushTargetBranch(target.branch)
+      setPushRemote(getDefaultPushRemoteSelection(result.repository.remotes))
 
       if (result.ok) {
         message.success(successText)
@@ -12401,14 +12005,16 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
     }
 
     const remoteNames = resolveSelectedPushRemoteNames(pushRemote, selectedRepository.remotes)
+    const branch = pushBranch.trim()
+    const targetBranch = pushTargetBranch.trim()
 
-    if (remoteNames.length === 0) {
-      message.warning('请选择远端')
+    if (remoteNames.length === 0 || !branch || !targetBranch) {
+      message.warning('请选择远端、源分支并填写目标分支')
       return
     }
 
     await runGitWrite(
-      () => window.forgeDesk.gitPush(selectedRepository.id, createGitPushInput(remoteNames, pushBranch, pushTagNames)),
+      () => window.forgeDesk.gitPush(selectedRepository.id, createGitPushInput(remoteNames, branch, pushTagNames, targetBranch)),
       pushTagNames.length > 0
         ? remoteNames.length > 1 ? `分支和 ${pushTagNames.length} 个版本 Tag 已推送到所有远端` : `分支和 ${pushTagNames.length} 个版本 Tag 已推送`
         : remoteNames.length > 1 ? '分支已推送到所有远端' : '分支已推送'
@@ -12506,9 +12112,10 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
   const pushTargets = status?.pushTargets ?? selectedRepository?.pushTargets ?? []
   const remoteOptions = createPushRemoteOptions(selectedRepository?.remotes ?? [], pushTargets)
   const currentBranch = getCurrentBranchName(selectedRepository, status)
+  const localBranches = createBranchOptions([...(selectedRepository?.branches ?? []), currentBranch])
   const commitReady = canCommitSelection(files, files.map((file) => file.path), commitMessage) ||
     (isLocalCodexAutoCommitEnabled(aiSettings) && files.length > 0)
-  const pushReady = Boolean(selectedRepository && pushBranch.trim() && (canPushSelection(pushRemote, pushTargets) || pushTagNames.length > 0))
+  const pushReady = Boolean(selectedRepository && canPushBranchSelection(pushRemote, selectedRepository.remotes, pushBranch, pushTargetBranch))
 
   async function commitWorkspaceChanges(): Promise<void> {
     if (!selectedRepository || !window.forgeDesk) {
@@ -12561,19 +12168,24 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
   }
 
   return (
-    <div className="git-workspace-panel">
+    <div className={`git-workspace-panel${compact ? ' is-compact' : ''}`}>
       <div className="git-workspace-toolbar">
         <div>
-          <Typography.Title level={4}>Git 工作区</Typography.Title>
-          <Typography.Text type="secondary">暂存、提交、推送、合并，并在冲突时请求 AI 建议。</Typography.Text>
+          {compact ? <Typography.Text strong>文件变更 <Typography.Text type="secondary">{files.length}</Typography.Text></Typography.Text> : <><Typography.Title level={4}>Git 工作区</Typography.Title><Typography.Text type="secondary">暂存、提交、推送、合并，并在冲突时请求 AI 建议。</Typography.Text></>}
         </div>
         <Space wrap>
-          <Select
+          {!compact ? <Select
             value={selectedRepository?.id}
             className="settings-repository-select"
             options={createRepositorySelectOptions(repositories)}
             onChange={setRepositoryId}
-          />
+          /> : null}
+          <Button disabled={!selectedRepository?.remotes.length||working} onClick={()=>{
+            if(!selectedRepository)return
+            const target=getPreferredPushTarget(selectedRepository,status)
+            const remote=target.remote||selectedRepository.remotes[0]?.name,branch=status?.branch||selectedRepository.currentBranch
+            Modal.confirm({title:'拉取远端更新（仅快进）',content:`从 ${remote}/${branch} 拉取到当前分支。工作区必须干净；分支分叉时会停止，不自动合并或重写提交。`,okText:'拉取',cancelText:'取消',onOk:()=>runGitWrite(()=>window.forgeDesk.gitPull(selectedRepository.id,{remote,branch}),'已快进到远端更新')})
+          }}>拉取（仅快进）</Button>
           <Button icon={<ReloadOutlined />} loading={loadingStatus} onClick={refreshWorkspaceStatus}>
             刷新工作区
           </Button>
@@ -12589,7 +12201,7 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
         </Space>
       </div>
 
-      <Row gutter={[12, 12]} className="git-operation-grid">
+      <Collapse className={compact ? 'workspace-git-operation-collapse' : 'workspace-git-operation-expanded'} ghost defaultActiveKey={compact ? [] : ['operations']} items={[{key:'operations',label:'暂存、提交与高级操作',children:<Row gutter={[12, 12]} className="git-operation-grid">
         <Col xs={24} lg={12}>
           <div className="git-operation-box">
             <Typography.Text strong>暂存</Typography.Text>
@@ -12641,8 +12253,28 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
           <div className="git-operation-box">
             <Typography.Text strong>推送</Typography.Text>
             <Space.Compact className="git-operation-compact">
-              <Select value={pushRemote} options={remoteOptions.length > 0 ? remoteOptions : [{ label: 'origin', value: 'origin' }]} onChange={setPushRemote} />
-              <Input value={pushBranch} placeholder={currentBranch || 'main'} onChange={(event) => setPushBranch(event.target.value)} />
+              <Select
+                className="git-push-remote-select"
+                popupClassName="git-push-remote-select-popup"
+                popupMatchSelectWidth={320}
+                mode="multiple"
+                maxTagCount="responsive"
+                value={pushRemote}
+                options={remoteOptions.length > 0 ? remoteOptions : [{ label: 'origin', value: 'origin' }]}
+                onChange={(values) => setPushRemote(normalizePushRemoteSelection(values))}
+              />
+              <Select
+                showSearch
+                optionFilterProp="label"
+                value={pushBranch || undefined}
+                placeholder="源分支"
+                options={localBranches}
+                onChange={(branch) => {
+                  setPushBranch(branch)
+                  setPushTargetBranch(branch)
+                }}
+              />
+              <Input value={pushTargetBranch} placeholder="目标分支" onChange={(event) => setPushTargetBranch(event.target.value)} />
               <Button loading={working} disabled={!pushReady} onClick={pushSelectedBranch}>
                 推送
               </Button>
@@ -12670,7 +12302,7 @@ function GitWorkspacePanel({ repositories }: { repositories: Repository[] }): JS
             </Space.Compact>
           </div>
         </Col>
-      </Row>
+      </Row>}]} />
 
       {conflicts.length > 0 && (
         <Alert
@@ -13170,7 +12802,9 @@ function ProjectSettingsPanel({
   onSummaryChanged,
   onBranchTagsChanged,
   initialModule,
-  initialGitTab
+  initialGitTab,
+  allowedModules,
+  visible = true
 }: {
   project: Project
   repositories: Repository[]
@@ -13179,6 +12813,8 @@ function ProjectSettingsPanel({
   onBranchTagsChanged: () => void
   initialModule?: ProjectSettingsModuleKey
   initialGitTab?: 'repositories' | 'remotes' | 'commands'
+  allowedModules?: ProjectSettingsModuleKey[]
+  visible?: boolean
 }): JSX.Element {
   const { updateProject } = useForgeDeskStore()
   const [form] = Form.useForm<ProjectSettingsForm>()
@@ -13205,6 +12841,14 @@ function ProjectSettingsPanel({
     setSettingsView(initialModule ? openProjectSettingsModule(initialModule) : createInitialProjectSettingsView())
     setGitSettingsTab(initialGitTab ?? 'repositories')
   }, [initialGitTab, initialModule])
+
+  useEffect(() => {
+    const configure = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === project.id) setSettingsView(openProjectSettingsModule('services'))
+    }
+    window.addEventListener('project-platform-configure', configure)
+    return () => window.removeEventListener('project-platform-configure', configure)
+  }, [project.id])
 
   async function saveProjectSettings(): Promise<void> {
     const values = await form.validateFields()
@@ -13309,7 +12953,7 @@ function ProjectSettingsPanel({
               {
                 key: 'remotes',
                 label: '远端与主推送目标',
-                children: <RepositoryRemoteManager repositories={repositories} />
+                children: <RepositoryRemoteManager repositories={repositories} active={visible && activeModule.key === 'git' && gitSettingsTab === 'remotes'} />
               },
               {
                 key: 'commands',
@@ -13320,11 +12964,11 @@ function ProjectSettingsPanel({
           />
         )
       case 'services':
-        return <ProjectServiceSettings project={project} repositories={repositories} />
+        return <ProjectServiceSettings key={project.id} project={project} repositories={repositories} />
       case 'release':
         return <ProjectReleaseSettings project={project} />
       case 'cloudflare':
-        return <ProjectCloudflareSettings project={project} />
+        return <ProjectCloudflareSettings project={project} view={allowedModules ? 'configuration' : undefined} />
       case 'plane':
         return <ProjectPlaneSettings project={project} />
       case 'codex':
@@ -13332,6 +12976,9 @@ function ProjectSettingsPanel({
     }
   }
 
+  if (allowedModules) {
+    return <Tabs activeKey={allowedModules.includes(settingsView.activeModuleKey!) ? settingsView.activeModuleKey! : allowedModules[0]} onChange={key => setSettingsView(openProjectSettingsModule(key as ProjectSettingsModuleKey))} items={allowedModules.map(key => ({ key, label: PROJECT_SETTINGS_MODULES.find(module => module.key === key)?.title, children: renderSettingsModuleContent(key) }))} />
+  }
   if (settingsView.mode === 'list') {
     return (
       <div className="project-settings-module-groups">
@@ -13589,7 +13236,7 @@ function ProjectReleaseSettings({ project }: { project: Project }): JSX.Element 
   )
 }
 
-function ProjectCloudflareSettings({ project }: { project: Project }): JSX.Element {
+function ProjectCloudflareSettings({ project, view, onConfigure }: { project: Project; view?: 'configuration'|'operations'; onConfigure?:()=>void }): JSX.Element {
   const [settingsForm] = Form.useForm<CloudflareSettingsForm>()
   const [dnsRecordForm] = Form.useForm<CloudflareDnsRecordFormValues>()
   const [settings, setSettings] = useState<ProjectCloudflareSettings | null>(null)
@@ -13817,10 +13464,10 @@ function ProjectCloudflareSettings({ project }: { project: Project }): JSX.Eleme
       title: '名称',
       key: 'name',
       render: (_, record) => (
-        <Space direction="vertical" size={2}>
+        <div>
           <TableText value={record.name} />
-          {settings?.domain ? <Typography.Text type="secondary">{formatCloudflareRecordNameForForm(record.name, settings.domain)}</Typography.Text> : null}
-        </Space>
+          {settings?.domain ? <TableText type="secondary" value={formatCloudflareRecordNameForForm(record.name, settings.domain)} /> : null}
+        </div>
       )
     },
     { title: '内容', key: 'content', render: (_, record) => <TableText value={record.content} /> },
@@ -13862,19 +13509,19 @@ function ProjectCloudflareSettings({ project }: { project: Project }): JSX.Eleme
     <div className="panel project-cloudflare-settings">
       <div className="panel-title">
         <Space direction="vertical" size={2}>
-          <Typography.Title level={4}>Cloudflare</Typography.Title>
+          <Typography.Title level={4}>{view==='operations'?'项目域名与 DNS':'Cloudflare'}</Typography.Title>
           <Typography.Text type="secondary">为当前项目单独维护 Cloudflare Zone、Token 和 DNS 记录。</Typography.Text>
         </Space>
         <Space wrap>
           <Button icon={<ReloadOutlined />} loading={loadingSettings || loadingDnsRecords} onClick={refreshCloudflareSettings}>
             重新读取
           </Button>
-          <Button icon={<CheckCircleOutlined />} loading={testingSettings} onClick={testCloudflareSettings}>
+          {view==='operations'?<Button onClick={onConfigure}>域名绑定与凭据配置</Button>:<><Button icon={<CheckCircleOutlined />} loading={testingSettings} onClick={testCloudflareSettings}>
             测试连接
           </Button>
           <Button type="primary" icon={<SaveOutlined />} loading={savingSettings} onClick={saveCloudflareSettings}>
             保存配置
-          </Button>
+          </Button></>}
         </Space>
       </div>
 
@@ -13883,9 +13530,10 @@ function ProjectCloudflareSettings({ project }: { project: Project }): JSX.Eleme
         showIcon
         message={testResult?.message ?? (settingsReady ? `Cloudflare 已配置：${settings?.domain}` : '请先保存当前项目的 Cloudflare 配置')}
         description={settingsReady ? 'API Token 已保存在本机，界面不会回显明文。' : '每个项目使用自己的 Zone ID 和 API Token。'}
+        action={!settingsReady && view === 'operations' ? <Button onClick={() => openConfiguration('cloudflare', { projectId: project.id })}>配置 Cloudflare</Button> : undefined}
       />
 
-      <Form form={settingsForm} layout="vertical" className="project-settings-form">
+      {view!=='operations'?<Form form={settingsForm} layout="vertical" className="project-settings-form">
         <Row gutter={[16, 0]}>
           <Col xs={24} md={8}>
             <Form.Item name="domain" label="域名" rules={[{ required: true, message: '请输入域名' }]}>
@@ -13903,9 +13551,9 @@ function ProjectCloudflareSettings({ project }: { project: Project }): JSX.Eleme
             </Form.Item>
           </Col>
         </Row>
-      </Form>
+      </Form>:null}
 
-      <div className="service-detail-toolbar">
+      {view!=='configuration'?<><div className="service-detail-toolbar">
         <Typography.Title level={5}>DNS 记录</Typography.Title>
         <Space wrap>
           <Button icon={<ReloadOutlined />} disabled={!settingsReady} loading={loadingDnsRecords} onClick={loadDnsRecords}>
@@ -13914,9 +13562,9 @@ function ProjectCloudflareSettings({ project }: { project: Project }): JSX.Eleme
           <Button type="primary" icon={<PlusOutlined />} disabled={!settingsReady} onClick={() => openDnsRecordModal()}>
             新增记录
           </Button>
-          <Button danger icon={<DeleteOutlined />} disabled={!settings} loading={deletingSettings} onClick={confirmDeleteCloudflareSettings}>
+          {view!=='operations'?<Button danger icon={<DeleteOutlined />} disabled={!settings} loading={deletingSettings} onClick={confirmDeleteCloudflareSettings}>
             删除配置
-          </Button>
+          </Button>:null}
         </Space>
       </div>
 
@@ -13933,6 +13581,7 @@ function ProjectCloudflareSettings({ project }: { project: Project }): JSX.Eleme
         }}
       />
 
+      </>:null}
       <Modal
         title={editingDnsRecord ? `编辑 DNS 记录：${editingDnsRecord.name}` : '新增 DNS 记录'}
         open={dnsModalOpen}
@@ -14178,6 +13827,7 @@ function ProjectPlaneSettings({ project }: { project: Project }): JSX.Element {
         type={isPlaneSettingsReady(settings) ? 'info' : 'warning'}
         showIcon
         message={isPlaneSettingsReady(settings) ? '选择 workspace 和 Plane 项目后保存绑定' : '请先在全局设置里配置 Plane API Token'}
+        action={!isPlaneSettingsReady(settings) ? <Button onClick={() => openConfiguration('plane')}>配置 Plane 连接</Button> : undefined}
         description={
           binding
             ? `当前绑定：${binding.workspaceSlug} / ${binding.planeProjectIdentifier ? `${binding.planeProjectIdentifier} · ` : ''}${binding.planeProjectName || binding.planeProjectId}`
@@ -14330,16 +13980,19 @@ type ProjectGitTaskLog = {
   repositoryResults: ProjectGitRepositoryTaskResult[]
 }
 
-type ProjectGitPushRequest = {
+type ProjectGitPushRequestBase = {
   repositoryId: string
   remoteNames: string[]
-  branch: string
-  tagNames: string[]
 }
 
-function getProjectGitTaskKey(projectId: string, action: ProjectGitListAction): string {
-  return `${projectId}:${action}`
-}
+type ProjectGitPushRequest = ProjectGitPushRequestBase & (
+  | { mode: 'branch'; branch: string; targetBranch: string; tagNames: string[] }
+  | { mode: 'all-local-refs' }
+)
+
+type ProjectGitPushPlan =
+  | { mode: 'branch'; branch: string; targetBranch: string; tagNames: string[]; remotes: string[] }
+  | { mode: 'all-local-refs'; remotes: string[] }
 
 function getProjectGitActionLabel(action: ProjectGitListAction): string {
   if (action === 'fetch') {
@@ -14363,7 +14016,21 @@ function formatGitTaskOutput(value?: string): string {
   return text.length > 220 ? `${text.slice(0, 220)}...` : text
 }
 
-function groupPushTargetsByBranch(pushTargets: Repository['pushTargets']): Array<{ branch: string; remotes: string[] }> {
+function ProjectGitTaskOutput({ value, errorOutput }: { value: string; errorOutput?: boolean }): JSX.Element {
+  const lines = value.split(/\r?\n/)
+
+  return (
+    <pre className="project-git-task-output">
+      {lines.map((line, index) => (
+        <span className={errorOutput && isProjectGitTaskErrorLine(line) ? 'is-error-line' : undefined} key={`${index}:${line}`}>
+          {line}{index < lines.length - 1 ? '\n' : ''}
+        </span>
+      ))}
+    </pre>
+  )
+}
+
+function groupPushTargetsByBranch(pushTargets: Repository['pushTargets']): ProjectGitPushPlan[] {
   const grouped = new Map<string, Set<string>>()
 
   getPushableTargets(pushTargets).forEach((target) => {
@@ -14381,7 +14048,13 @@ function groupPushTargetsByBranch(pushTargets: Repository['pushTargets']): Array
     grouped.get(branch)?.add(remote)
   })
 
-  return Array.from(grouped.entries()).map(([branch, remotes]) => ({ branch, remotes: Array.from(remotes) }))
+  return Array.from(grouped.entries()).map(([branch, remotes]) => ({
+    mode: 'branch' as const,
+    branch,
+    targetBranch: branch,
+    tagNames: [],
+    remotes: Array.from(remotes)
+  }))
 }
 
 function createProjectGitTaskLogId(projectId: string, action: ProjectGitListAction): string {
@@ -14406,7 +14079,14 @@ function ProjectLogTreePanel({
   onRepositoryChange,
   initializingProjectRepository,
   onInitializeProjectRepository,
-  onOpenProjectRemoteSettings
+  onOpenProjectRemoteSettings,
+  showGitWatchControl = false,
+  gitWatchEnabled = true,
+  onGitWatchEnabledChange,
+  showLogRefreshControl = false,
+  logRefreshEnabled = false,
+  onLogRefreshEnabledChange,
+  compactHeading = false
 }: {
   repositories: Repository[]
   repositoryId: string
@@ -14419,6 +14099,13 @@ function ProjectLogTreePanel({
   initializingProjectRepository: boolean
   onInitializeProjectRepository: () => void
   onOpenProjectRemoteSettings: () => void
+  showGitWatchControl?: boolean
+  gitWatchEnabled?: boolean
+  onGitWatchEnabledChange?: (enabled: boolean) => void
+  showLogRefreshControl?: boolean
+  logRefreshEnabled?: boolean
+  onLogRefreshEnabledChange?: (enabled: boolean) => void
+  compactHeading?: boolean
 }): JSX.Element {
   const orderedRepositories = sortRepositoriesHierarchically(repositories).map((item) => item.repository)
   const selectedRepository = orderedRepositories.find((repository) => repository.id === repositoryId) ?? orderedRepositories[0] ?? null
@@ -14469,14 +14156,40 @@ function ProjectLogTreePanel({
   }
 
   return (
-    <Space direction="vertical" size={16} className="project-log-tree">
-      <div className="project-log-toolbar">
+    <Space direction="vertical" size={16} className={`project-log-tree${compactHeading ? ' is-compact' : ''}`}>
+      {!compactHeading || showGitWatchControl || showLogRefreshControl ? <div className="project-log-toolbar">
         <div>
-          <Typography.Title level={4}>{title}</Typography.Title>
-          <Typography.Text type="secondary">{description}</Typography.Text>
+          {!compactHeading ? <><Typography.Title level={4}>{title}</Typography.Title><Typography.Text type="secondary">{description}</Typography.Text></> : null}
         </div>
-      </div>
+        <Space size={16} wrap className="project-git-watch-control">
+          {showGitWatchControl && onGitWatchEnabledChange ? (
+            <Space size={8}>
+              <Typography.Text type="secondary">监听本地 Git</Typography.Text>
+              <Switch
+                size="small"
+                checked={gitWatchEnabled}
+                checkedChildren="开"
+                unCheckedChildren="关"
+                onChange={onGitWatchEnabledChange}
+              />
+            </Space>
+          ) : null}
+          {showLogRefreshControl && onLogRefreshEnabledChange && view === 'log' ? (
+            <Space size={8}>
+              <Typography.Text type="secondary">自动刷新 Log 树</Typography.Text>
+              <Switch
+                size="small"
+                checked={logRefreshEnabled}
+                checkedChildren="开"
+                unCheckedChildren="关"
+                onChange={onLogRefreshEnabledChange}
+              />
+            </Space>
+          ) : null}
+        </Space>
+      </div> : null}
       <RepositoryLogTree
+        compact={compactHeading}
         repository={selectedRepository}
         repositories={orderedRepositories}
         selectedRepositoryId={selectedRepository?.id}
@@ -14486,6 +14199,7 @@ function ProjectLogTreePanel({
         emptyDescription="请选择要查看的仓库"
         branchTagRefreshToken={branchTagRefreshToken}
         tagSyncOpenRequest={tagSyncOpenRequest}
+        autoRefreshEnabled={logRefreshEnabled}
         onCommitCountChange={onCommitCountChange}
         onRepositoryChange={onRepositoryChange}
       />
@@ -14493,7 +14207,25 @@ function ProjectLogTreePanel({
   )
 }
 
-function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.Element {
+function ProjectOperationsWorkspace({ project, repositories, view, route, visible, onNavigate, onRelease, onApproval }: {
+  project: Project; repositories: Repository[]; view: OperationsView; route: AppRoute; visible: boolean
+  onNavigate: (route: AppRoute) => void; onRelease: () => void; onApproval: () => void
+}): JSX.Element {
+  const [detail, setDetail] = useState<{ service: ProjectService; tab: string } | null>(null)
+  const [wizardOpen, setWizardOpen] = useState(false)
+  useEffect(() => { setDetail(null); setWizardOpen(false) }, [project.id, view])
+  const configure = () => onNavigate(projectPage(project.id, 'settings-runtime'))
+  return <>
+    <ProjectOperationsPanel projectId={project.id} view={view} serviceId={route.scope === 'project' ? route.serviceId : undefined} environmentName={route.scope === 'project' ? route.environmentName : undefined} onNavigate={onNavigate} onInspect={(service, tab) => setDetail({ service, tab: tab === 'deployments' ? 'environments' : tab })} onNewDeployment={view === 'deployments' ? () => setWizardOpen(true) : undefined} />
+    {view === 'deployments' ? <Space wrap className="operations-release-actions"><Button onClick={onRelease} disabled={!repositories.length}>版本发布 / 移动端构建与分发</Button><Button onClick={onApproval} disabled={!repositories.length}>发布审批</Button><Button onClick={() => setWizardOpen(true)}>发布目标与任务日志</Button></Space> : null}
+    {view === 'environments' || view === 'monitoring' ? <ProjectRuntimePanel projectId={project.id} visible={visible} onConfigure={configure} compactEmpty /> : null}
+    {view === 'domains' ? <Collapse items={[{ key: 'cloudflare', label: 'Cloudflare DNS 管理', children: <ProjectCloudflareSettings project={project} view="operations" onConfigure={configure} /> }]} /> : null}
+    <Drawer title="新建部署 · 发布目标与任务" width="min(1100px, 100vw)" open={wizardOpen} onClose={() => setWizardOpen(false)}>{wizardOpen ? <ProjectDeploymentPanel project={project} repositories={repositories} open={visible && wizardOpen} onConfigureConnection={configure} /> : null}</Drawer>
+    <ServiceDetailDrawer service={detail?.service ?? null} open={Boolean(detail)} initialTab={detail?.tab} onClose={() => setDetail(null)} onEdit={configure} onServiceChange={(service, options) => { setDetail(current => current ? { ...current, service } : null); if (!options?.healthOnly) window.dispatchEvent(new CustomEvent('project-services-changed', { detail: project.id })) }} />
+  </>
+}
+
+function ProjectServiceMonitorPanel({ projectId, view, onConfigure }: { projectId: string; view?:'environments'|'monitoring';onConfigure?:()=>void }): JSX.Element {
   const [services, setServices] = useState<ProjectService[]>([])
   const [history, setHistory] = useState<ServiceMonitorCheck[]>([])
   const [loading, setLoading] = useState(false)
@@ -14502,6 +14234,7 @@ function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.E
   const [logLines, setLogLines] = useState<ServiceEnvironmentLogLine[]>([])
   const [logLoading, setLogLoading] = useState(false)
   const [logError, setLogError] = useState('')
+  const [readError,setReadError]=useState('')
 
   async function loadMonitorData(): Promise<void> {
     if (!window.forgeDesk) {
@@ -14517,7 +14250,9 @@ function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.E
       ])
       setServices(nextServices)
       setHistory(nextHistory)
+      setReadError('')
     } catch (error) {
+      setReadError(getErrorMessage(error))
       message.error(getErrorMessage(error))
     } finally {
       setLoading(false)
@@ -14566,8 +14301,9 @@ function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.E
     }
   }
 
-  const stats = getProjectServiceStats(services)
-  const serviceSections = createServiceProviderSections(services)
+  const freshServices=services.map(service=>({...service,domains:service.domains.map(domain=>({...domain,lastStatus:readError||!domain.lastCheckedAt||Date.now()-Date.parse(domain.lastCheckedAt)>600000?'unknown' as const:domain.lastStatus}))}))
+  const stats = getProjectServiceStats(freshServices)
+  const serviceSections = createServiceProviderSections(freshServices)
   const monitorableDomainRows = services.flatMap((service) =>
     getMonitorableServiceDomains(service).map((domain) => ({
       key: domain.id,
@@ -14651,6 +14387,8 @@ function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.E
       key: 'status',
       width: 130,
       render: (_, domain) => {
+        const stale=!domain.lastCheckedAt||Date.now()-Date.parse(domain.lastCheckedAt)>600000
+        if(stale)return <Badge status="default" text={domain.lastCheckedAt?'已过期 / 未知':'尚未检查'} />
         const meta = getServiceMonitorStatusMeta(domain.lastStatus)
         return <Badge status={meta.badgeStatus} text={meta.label} />
       }
@@ -14682,16 +14420,15 @@ function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.E
     <Space direction="vertical" size={16} className="service-monitor-panel">
       <div className="project-log-toolbar">
         <div>
-          <Typography.Title level={4}>服务监控</Typography.Title>
+          <Typography.Title level={4}>{view==='environments'?'环境与服务':view==='monitoring'?'云平台日志与监控':'服务监控'}</Typography.Title>
         </div>
-        <Button icon={<ReloadOutlined />} loading={checking} onClick={checkServices}>
-          刷新监控
-        </Button>
+        <Space>{onConfigure?<Button onClick={onConfigure}>服务绑定与配置</Button>:null}<Button icon={<ReloadOutlined />} loading={checking||loading} onClick={view==='environments'?loadMonitorData:checkServices}>{view==='environments'?'读取环境':'刷新监控'}</Button></Space>
       </div>
+      {readError?<Alert type="error" showIcon message="服务读取失败，当前状态未知" description={readError}/>:null}
       <Row gutter={[16, 16]}>
         <Col xs={24} md={6}><div className="metric-tile"><Statistic title="服务数" value={stats.serviceCount} /></div></Col>
         <Col xs={24} md={6}><div className="metric-tile"><Statistic title="自定义域名" value={stats.domainCount} /></div></Col>
-        <Col xs={24} md={6}><div className="metric-tile"><Statistic title="在线" value={stats.online} /></div></Col>
+        <Col xs={24} md={6}><div className="metric-tile"><Statistic title="最近检查在线" value={readError?'—':stats.online} /><Typography.Text type="secondary">未知 / 过期 {stats.unknown}</Typography.Text></div></Col>
         <Col xs={24} md={6}><div className="metric-tile"><Statistic title="异常 / 离线" value={`${stats.degraded} / ${stats.offline}`} /></div></Col>
       </Row>
       {services.length > 0 ? (
@@ -14732,13 +14469,13 @@ function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.E
                           <Table
                             rowKey="id"
                             size="small"
-                            columns={environmentColumns(service)}
+                            columns={environmentColumns(service).filter(column=>view==='environments'?column.key!=='actions':view==='monitoring'?['name','actions'].includes(String(column.key)):true)}
                             dataSource={service.environments}
                             pagination={false}
                             scroll={{ x: 720 }}
                             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无环境数据" /> }}
                           />
-                          <Table
+                          {view!=='environments'?<Table
                             rowKey="id"
                             size="small"
                             columns={domainColumns}
@@ -14746,7 +14483,7 @@ function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.E
                             pagination={false}
                             scroll={{ x: 920 }}
                             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无自定义域名" /> }}
-                          />
+                          />:null}
                         </Space>
                       )
                     }
@@ -14763,10 +14500,10 @@ function ProjectServiceMonitorPanel({ projectId }: { projectId: string }): JSX.E
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前项目还没有绑定服务" />
         </Spin>
       )}
-      <div className="chart-panel">
+      {view!=='environments'?<div className="chart-panel">
         <Typography.Title level={4}>30 天响应时间</Typography.Title>
         {history.length > 0 && monitorableDomainRows.length > 0 ? <ReactECharts option={historyOption} style={{ height: 280 }} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无监控历史" />}
-      </div>
+      </div>:null}
       <Drawer
         title={logDrawer ? `${logDrawer.service.name} / ${logDrawer.environment.name} 部署日志` : '部署日志'}
         open={Boolean(logDrawer)}
@@ -15104,19 +14841,19 @@ function CreateProjectModal({
       title: '仓库',
       dataIndex: 'name',
       key: 'name',
-      width: 220,
+      width: 300,
       render: (name, repository) => {
         const depth = scannedDepthById.get(repository.id) ?? 0
         const state = getRepositoryStateMeta(repository)
 
         return (
-          <Space size={6} style={{ paddingLeft: depth * 20 }}>
-            <Typography.Text strong>{name}</Typography.Text>
+          <div className="table-label-with-tags" style={{ paddingInlineStart: Math.min(depth * 20, 60) }}>
+            <TableText value={name} strong />
             <Tag color={repository.repositoryKind === 'submodule' ? 'purple' : repository.parentRepositoryId ? 'cyan' : undefined}>
               {getRepositoryKindLabel(repository)}
             </Tag>
             <Tag color={state.color}>{state.label}</Tag>
-          </Space>
+          </div>
         )
       }
     },
@@ -15133,10 +14870,10 @@ function CreateProjectModal({
       key: 'currentBranch',
       width: 170,
       render: (value, repository) => (
-        <Space size={6} wrap>
-          <Typography.Text>{repository.available ? (repository.isDetached ? 'Detached HEAD' : value) : '不可用'}</Typography.Text>
+        <div className="table-label-with-tags">
+          <TableText value={repository.available ? (repository.isDetached ? 'Detached HEAD' : value) : '不可用'} />
           {repository.isDetached && repository.checkedOutCommit ? <Tag>{repository.checkedOutCommit.slice(0, 7)}</Tag> : null}
-        </Space>
+        </div>
       )
     },
     {
@@ -15288,7 +15025,7 @@ function CreateProjectModal({
               columns={repositoryColumns}
               dataSource={scannedHierarchy.map((item) => item.repository)}
               size="middle"
-              scroll={{ x: 'max-content', y: 280 }}
+              scroll={{ x: 1600, y: 280 }}
               pagination={false}
               locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="扫描项目目录后，会在这里显示归属到该项目的仓库和子项目" /> }}
             />
@@ -15312,6 +15049,8 @@ function CreateProjectModal({
 
 function ProjectOverview({
   mode,
+  projectWindow = false,
+  sidebarCollapsed = false,
   focusProjectId,
   onCreateProject,
   onOpenSettings,
@@ -15319,9 +15058,21 @@ function ProjectOverview({
   onOpenTerminalRequest,
   resolvedTheme,
   onOpenProjectGitTasks,
-  onRefreshProjectGitTasks
+  onRefreshProjectGitTasks,
+  onOpenProjectWindow,
+  onTitlebarProjectLocationChange,
+  workspaceNavigation,
+  workspaceRoute,
+  workspaceArchived = false,
+  workspaceVisible = true,
+  directoryControllerRef,
+  onWorkspaceNavigate,
+  onWorkspaceOpenProject,
+  onOpenCodexSession
 }: {
   mode: AppMode
+  projectWindow?: boolean
+  sidebarCollapsed?: boolean
   focusProjectId: string | null
   onCreateProject: () => void
   onOpenSettings: () => void
@@ -15330,6 +15081,16 @@ function ProjectOverview({
   resolvedTheme: ResolvedTheme
   onOpenProjectGitTasks: () => void
   onRefreshProjectGitTasks: () => Promise<void>
+  onOpenProjectWindow: (projectId: string) => Promise<void>
+  onTitlebarProjectLocationChange: (location: AppTitlebarProjectLocation) => void
+  workspaceNavigation?: boolean
+  workspaceRoute?: ProjectRoute
+  workspaceArchived?: boolean
+  workspaceVisible?: boolean
+  directoryControllerRef?: React.MutableRefObject<DirectoryController | null>
+  onWorkspaceNavigate?: (route: AppRoute) => void
+  onWorkspaceOpenProject?: (id: string) => void
+  onOpenCodexSession?: (id: string) => void
 }): JSX.Element {
   const {
     projects,
@@ -15339,13 +15100,23 @@ function ProjectOverview({
     deleteProject,
     initializeProjectRepository,
     rescanProjectRepositories,
+    removeUnavailableRepositoryRecord,
     setProjectFavorite,
+    setProjectArchived,
     setProjectSummary,
     setSelectedProjectId,
     loadWorkspace,
     updateRepository
-  } = useForgeDeskStore()
+  } = useForgeDeskStore(useShallow(state => ({
+    projects: state.projects, repositories: state.repositories, selectedProjectId: state.selectedProjectId, summaries: state.summaries,
+    deleteProject: state.deleteProject, initializeProjectRepository: state.initializeProjectRepository, rescanProjectRepositories: state.rescanProjectRepositories,
+    removeUnavailableRepositoryRecord: state.removeUnavailableRepositoryRecord,
+    setProjectFavorite: state.setProjectFavorite, setProjectArchived: state.setProjectArchived, setProjectSummary: state.setProjectSummary,
+    setSelectedProjectId: state.setSelectedProjectId, loadWorkspace: state.loadWorkspace, updateRepository: state.updateRepository
+  })))
   const isSimpleMode = mode === 'simple'
+  const [gitLogRefreshPreferences, setGitLogRefreshPreferences] = useGitLogRefreshPreferences()
+  const [projectGitWatchEnabled, setProjectGitWatchEnabled] = useState(() => readStoredProjectGitWatchEnabled())
   const [detailProjectId, setDetailProjectId] = useState<string | null>(null)
   const [projectDetailTab, setProjectDetailTab] = useState<ProjectDetailTabKey>(DEFAULT_PROJECT_DETAIL_TAB)
   const [terminalOpenRequest, setTerminalOpenRequest] = useState<TerminalOpenRequest | null>(null)
@@ -15358,11 +15129,13 @@ function ProjectOverview({
   const [projectDeploymentDrawerOpen, setProjectDeploymentDrawerOpen] = useState(false)
   const [projectSettingsDrawerOpen, setProjectSettingsDrawerOpen] = useState(false)
   const [rescanningProjectId, setRescanningProjectId] = useState<string | null>(null)
+  const [removingRepositoryId, setRemovingRepositoryId] = useState<string | null>(null)
   const [initializingProjectId, setInitializingProjectId] = useState<string | null>(null)
   const [projectSettingsInitialModule, setProjectSettingsInitialModule] = useState<ProjectSettingsModuleKey | undefined>(undefined)
   const [projectSettingsInitialGitTab, setProjectSettingsInitialGitTab] = useState<'repositories' | 'remotes' | 'commands' | undefined>(undefined)
   const [projectGitRepositoryId, setProjectGitRepositoryId] = useState('')
   const [syncingProjectRepositoryId, setSyncingProjectRepositoryId] = useState<string | null>(null)
+  const [pruningProjectRepositoryId, setPruningProjectRepositoryId] = useState<string | null>(null)
   const [switchingProjectRepositoryId, setSwitchingProjectRepositoryId] = useState<string | null>(null)
   const [projectGitRefreshToken, setProjectGitRefreshToken] = useState(0)
   const [projectRepositoryCommitCounts, setProjectRepositoryCommitCounts] = useState<Record<string, number>>({})
@@ -15373,7 +15146,7 @@ function ProjectOverview({
   const [projectServiceCounts, setProjectServiceCounts] = useState<Record<string, number>>({})
   const [projectPlaneAvailability, setProjectPlaneAvailability] = useState<Record<string, boolean>>({})
   const [selectedProjectRowIds, setSelectedProjectRowIds] = useState<string[]>([])
-  const [runningProjectGitTaskKeys, setRunningProjectGitTaskKeys] = useState<string[]>([])
+  const [runningProjectGitTasks, setRunningProjectGitTasks] = useState<RunningProjectGitTask[]>([])
   const [projectAiBindings, setProjectAiBindings] = useState<AiProjectResourceLink[]>([])
   const [projectAiProvider, setProjectAiProvider] = useState<AiProviderRuntimeSnapshot | null>(null)
   const [projectAiStatusLoading, setProjectAiStatusLoading] = useState(false)
@@ -15390,13 +15163,40 @@ function ProjectOverview({
   const [projectGroupModalOpen, setProjectGroupModalOpen] = useState(false)
   const [editingProjectGroupId, setEditingProjectGroupId] = useState<string | null>(null)
   const [projectGroupName, setProjectGroupName] = useState('')
-  const sortedProjects = useMemo(() => {
-    const groupRanks = new Map(projectGroups.map((group, index) => [group.id, index]))
-    return sortProjectsForDisplay(projects).sort((left, right) => (groupRanks.get(left.groupId ?? '') ?? 9999) - (groupRanks.get(right.groupId ?? '') ?? 9999))
-  }, [projectGroups, projects])
-  const favoriteProjectCount = projects.filter((project) => project.isFavorite).length
-  const selectedProject = projects.find((project) => project.id === detailProjectId) ?? null
-  const selectedProjectRows = projects.filter((project) => selectedProjectRowIds.includes(project.id))
+  const [projectListGroupFilter, setProjectListGroupFilter] = useState<ProjectListGroupFilter>('all')
+  const [projectSearch, setProjectSearch] = useState('')
+  const projectRepositoryIndex = useMemo(() => {
+    const index = new Map<string, Repository[]>()
+    for (const repository of repositories) {
+      const bucket = index.get(repository.projectId) ?? []
+      bucket.push(repository); index.set(repository.projectId, bucket)
+    }
+    return new Map(projects.map(project => [project.id, getProjectRepositoriesForDisplay(project, workspaceNavigation ? index.get(project.id) ?? [] : repositories)]))
+  }, [projects, repositories, workspaceNavigation])
+  const classifiedProjects = workspaceNavigation ? projects.filter(project => !!project.archivedAt === workspaceArchived) : projects
+  const sortedProjects = useMemo(
+    () => sortProjectsByGroupForDisplay(workspaceNavigation ? projects.filter(project => !!project.archivedAt === workspaceArchived) : projects, projectGroups),
+    [projectGroups, projects, workspaceNavigation, workspaceArchived]
+  )
+  const favoriteProjectCount = classifiedProjects.filter((project) => project.isFavorite).length
+  const projectListGroupOptions = useMemo(
+    () => createProjectListGroupFilterOptions(classifiedProjects, projectGroups),
+    [projectGroups, projects, workspaceNavigation, workspaceArchived]
+  )
+  const activeProjectListGroupFilter = projectListGroupOptions.some((option) => option.key === projectListGroupFilter)
+    ? projectListGroupFilter
+    : 'all'
+  const activeProjectListGroupOption = projectListGroupOptions.find((option) => option.key === activeProjectListGroupFilter)
+    ?? projectListGroupOptions[0]
+  const visibleProjects = useMemo(
+    () => filterProjectsByGroup(sortedProjects, activeProjectListGroupFilter).filter(project => !projectSearch || [project.name,project.workspacePath,project.description].some(value=>value.toLocaleLowerCase().includes(projectSearch.toLocaleLowerCase()))),
+    [activeProjectListGroupFilter, sortedProjects, projectSearch]
+  )
+  const selectedProject = projects.find((project) => project.id === (workspaceNavigation ? workspaceRoute?.projectId : detailProjectId)) ?? null
+  const detailVisible = workspaceVisible && Boolean(selectedProject)
+  const summaryVisible = detailVisible && (!workspaceNavigation || workspaceRoute?.page === 'contributions' || workspaceRoute?.page === 'settings-general')
+  const bindingsVisible = detailVisible && (!workspaceNavigation || workspaceRoute?.page === 'overview' || workspaceRoute?.page === 'settings-integrations')
+  const selectedProjectRows = classifiedProjects.filter((project) => selectedProjectRowIds.includes(project.id))
   const listCommitProject = projects.find((project) => project.id === listCommitProjectId) ?? null
   const listCommitProjectRepositories = listCommitProject ? getProjectRepositories(listCommitProject) : []
   const listCommitInitialRepository = listCommitProjectRepositories.find((repository) => repository.hasChanges) ?? listCommitProjectRepositories[0] ?? null
@@ -15415,10 +15215,13 @@ function ProjectOverview({
   const projectDetailTabs = createProjectDetailTabs(projectDetailTabAvailability)
   const simpleProjectDetailTabKeys: ProjectDetailTabKey[] = ['log-tree', 'codex-work', 'service-monitor', 'terminal']
   const visibleProjectDetailTabs = isSimpleMode ? projectDetailTabs.filter((tab) => simpleProjectDetailTabKeys.includes(tab.key)) : projectDetailTabs
-  const activeProjectDetailTab = visibleProjectDetailTabs.some((tab) => tab.key === projectDetailTab)
+  const workspaceRepositoryView = getRepositoryView(workspaceRoute?.view)
+  const workspaceTab = workspaceRoute?.page === 'contributions' ? 'data' : workspaceRoute?.page === 'repositories' && projectRepositories.some(repository=>repository.id===workspaceRoute.repositoryId&&repository.available) && ['history', 'alignment'].includes(workspaceRepositoryView) ? workspaceRepositoryView === 'alignment' ? 'remote-alignment' : 'log-tree' : 'workspace'
+  const activeProjectDetailTab = workspaceNavigation ? workspaceTab : visibleProjectDetailTabs.some((tab) => tab.key === projectDetailTab)
     ? projectDetailTab
     : visibleProjectDetailTabs[0]?.key ?? DEFAULT_PROJECT_DETAIL_TAB
-  const selectedProjectGitRepository = projectRepositories.find((repository) => repository.id === projectGitRepositoryId)
+  const activeProjectDetailTabLabel = visibleProjectDetailTabs.find((tab) => tab.key === activeProjectDetailTab)?.label
+  const selectedProjectGitRepository = projectRepositories.find((repository) => repository.id === (workspaceRoute?.repositoryId??projectGitRepositoryId))
     ?? sortRepositoriesHierarchically(projectRepositories)[0]?.repository
     ?? null
   const changedRepositories = projectRepositories.filter((repository) => repository.hasChanges).length
@@ -15430,16 +15233,30 @@ function ProjectOverview({
   const summary = selectedProject ? summaries[selectedProject.id] ?? createEmptySummary(selectedProject.id) : null
   const selectedProjectGitContribution = summary?.repositories.find((repository) => repository.repositoryId === selectedProjectGitRepository?.id)
   const selectedProjectGitCommitCount = selectedProjectGitRepository
-    ? projectRepositoryCommitCounts[selectedProjectGitRepository.id] ?? selectedProjectGitContribution?.commits ?? 0
-    : 0
-  const showProjectRepositorySummary = shouldShowRepositorySummary(activeProjectDetailTab, Boolean(selectedProjectGitRepository))
+    ? projectRepositoryCommitCounts[selectedProjectGitRepository.id] ?? (summary?.lastAnalyzedAt ? selectedProjectGitContribution?.commits : null) ?? null
+    : null
+  const showProjectRepositorySummary = !workspaceNavigation && shouldShowRepositorySummary(activeProjectDetailTab as ProjectDetailTabKey, Boolean(selectedProjectGitRepository))
   const summaryRange = rangePreset === 'all' ? undefined : range
   const dailyDates = summary?.dailyMetrics.map((metric) => metric.date) ?? []
   const hasGitData = Boolean(summary && summary.totalCommits > 0)
   const selectedProjectTerminalRequest = selectedProject ? createProjectTerminalOpenRequest(selectedProject) : null
+  useEffect(() => {
+    if (!workspaceRoute) return
+    setSelectedProjectId(workspaceRoute.projectId)
+    if (workspaceRoute.repositoryId) {
+      if (repositories.some(item => item.id === workspaceRoute.repositoryId && item.projectId === workspaceRoute.projectId)) setProjectGitRepositoryId(workspaceRoute.repositoryId)
+      else { message.warning('仓库不存在或不属于当前项目，已返回仓库列表'); onWorkspaceNavigate?.(projectPage(workspaceRoute.projectId, 'repositories')) }
+    }
+  }, [workspaceRoute?.projectId, workspaceRoute?.repositoryId, repositories])
 
   useEffect(() => {
-    if (!window.forgeDesk || !selectedProject) {
+    onTitlebarProjectLocationChange(selectedProject && workspaceVisible
+      ? { name: selectedProject.name, tabLabel: activeProjectDetailTabLabel }
+      : null)
+  }, [activeProjectDetailTabLabel, onTitlebarProjectLocationChange, selectedProject?.id, selectedProject?.name, workspaceVisible])
+
+  useEffect(() => {
+    if (!window.forgeDesk || !selectedProject || !bindingsVisible) {
       setProjectAiBindings([])
       setProjectAiProvider(null)
       return undefined
@@ -15466,7 +15283,7 @@ function ProjectOverview({
     return () => {
       mounted = false
     }
-  }, [selectedProject?.id])
+  }, [selectedProject?.id, bindingsVisible])
 
   function openProjectRepositoryCommit(repository: Repository): void {
     setProjectGitRepositoryId(repository.id)
@@ -15475,6 +15292,20 @@ function ProjectOverview({
 
   function openProjectRepositoryPush(repository: Repository): void {
     setProjectGitRepositoryId(repository.id)
+    setPushModalOpen(true)
+  }
+
+  function openProjectPushFromList(project: Project): void {
+    if(workspaceNavigation){
+      const repository=getProjectRepositories(project).find(repository=>repository.available&&repository.remotes.length)
+      if(!repository){message.info('请先配置可用仓库的远端');return}
+      onWorkspaceNavigate?.({...projectPage(project.id,'repositories'),repositoryId:repository.id,view:'changes'})
+      setPushModalOpen(true)
+      return
+    }
+    setSelectedProjectId(project.id)
+    setDetailProjectId(project.id)
+    setProjectDetailTab('log-tree')
     setPushModalOpen(true)
   }
 
@@ -15498,11 +15329,28 @@ function ProjectOverview({
   }
 
   function getProjectRepositories(project: Project): Repository[] {
-    return getProjectRepositoriesForDisplay(project, repositories)
+    return projectRepositoryIndex.get(project.id) ?? []
   }
 
+  useEffect(() => {
+    if (!directoryControllerRef) return
+    directoryControllerRef.current = { run: (action, ids) => {
+      const currentProjects = useForgeDeskStore.getState().projects
+      const chosen = currentProjects.filter(project => ids.includes(project.id))
+      if (action === 'fetch' || action === 'push-selected') { void Promise.all(chosen.map(project => runProjectGitTask(project, action === 'fetch' ? 'fetch' : 'push'))); return }
+      const project = chosen[0]
+      if (!project) return
+      if (action === 'commit') setListCommitProjectId(project.id)
+      else if (action === 'merge') setListMergeProjectId(project.id)
+      else if (action === 'push') openProjectPushFromList(project)
+      else if (action === 'delete') confirmDeleteProject(project)
+      else if (action === 'window') void onOpenProjectWindow(project.id)
+    } }
+    return () => { directoryControllerRef.current = null }
+  })
+
   function isProjectGitTaskRunning(projectId: string, action: ProjectGitListAction): boolean {
-    return runningProjectGitTaskKeys.includes(getProjectGitTaskKey(projectId, action))
+    return hasRunningProjectGitTask(runningProjectGitTasks, projectId, action)
   }
 
   function isProjectGitTaskCancelled(taskId: string): boolean {
@@ -15522,16 +15370,8 @@ function ProjectOverview({
     return !task || task.status !== 'running'
   }
 
-  function setProjectGitTaskRunning(projectId: string, action: ProjectGitListAction, running: boolean): void {
-    const key = getProjectGitTaskKey(projectId, action)
-
-    setRunningProjectGitTaskKeys((current) => {
-      if (running) {
-        return current.includes(key) ? current : [...current, key]
-      }
-
-      return current.filter((item) => item !== key)
-    })
+  function setProjectGitTaskRunning(task: RunningProjectGitTask, running: boolean): void {
+    setRunningProjectGitTasks((current) => updateRunningProjectGitTasks(current, task, running))
   }
 
   useEffect(() => {
@@ -15542,10 +15382,22 @@ function ProjectOverview({
     return window.forgeDesk.onProjectGitTaskUpdated((task) => {
       if (task.status === 'cancelled' || task.status === 'interrupted') {
         cancelledProjectGitTaskIdsRef.current.add(task.id)
-        setProjectGitTaskRunning(task.projectId, task.action, false)
+        setProjectGitTaskRunning(task, false)
       }
     })
   }, [])
+
+  useEffect(() => {
+    if (activeProjectListGroupFilter !== projectListGroupFilter) {
+      setProjectListGroupFilter('all')
+      setSelectedProjectRowIds([])
+    }
+  }, [activeProjectListGroupFilter, projectListGroupFilter])
+
+  function selectProjectListGroupFilter(filter: ProjectListGroupFilter): void {
+    setProjectListGroupFilter(filter)
+    setSelectedProjectRowIds([])
+  }
 
   async function persistProjectGitTaskLog(log: ProjectGitTaskLog): Promise<void> {
     if (!window.forgeDesk) {
@@ -15630,14 +15482,15 @@ function ProjectOverview({
 
     return Promise.all(
       pushableRepositories.map(async (repository) => {
-        const branchGroups = request
-          ? [{ branch: request.branch, remotes: request.remoteNames }]
+        const pushPlans: ProjectGitPushPlan[] = request
+          ? request.mode === 'all-local-refs'
+            ? [{ mode: 'all-local-refs', remotes: request.remoteNames }]
+            : [{ mode: 'branch', branch: request.branch, targetBranch: request.targetBranch, tagNames: request.tagNames, remotes: request.remoteNames }]
           : groupPushTargetsByBranch(repository.pushTargets)
         const pushResults: ProjectGitRepositoryTaskResult[] = []
-        let currentRepository = repository
 
-        for (const group of branchGroups) {
-          for (const remoteName of group.remotes) {
+        for (const plan of pushPlans) {
+          for (const remoteName of plan.remotes) {
             if (await isProjectGitTaskStopped(taskId)) {
               break
             }
@@ -15648,38 +15501,70 @@ function ProjectOverview({
               // One IPC call per remote makes both the execution and the task
               // log independent: a failed remote must not hide or stop the
               // remaining push targets.
-              const result = await window.forgeDesk.gitPushTask(repository.id, createGitPushInput([remoteName], group.branch, request?.tagNames), taskId)
-              const pushedTarget = result.pushTargets.find((target) => target.remote === remoteName && target.branch === group.branch)
-              currentRepository = mergeRepositoryWorkspaceStatus(currentRepository, {
-                branch: result.branch,
-                // The task IPC intentionally avoids a full rescan, so its
-                // untouched targets can still contain their original ahead
-                // counts. Preserve prior successful targets and replace only
-                // the remote that just finished.
-                pushTargets: currentRepository.pushTargets.map((target) =>
-                  target.remote === remoteName && target.branch === group.branch && pushedTarget ? pushedTarget : target
-                )
-              })
-              updateRepository(currentRepository)
+              const input: GitPushInput = plan.mode === 'all-local-refs'
+                ? { mode: 'all-local-refs', remote: remoteName }
+                : createGitPushInput([remoteName], plan.branch, plan.tagNames, plan.targetBranch)
+              const startedRepository = useForgeDeskStore.getState().repositories.find((item) => item.id === repository.id)
+              const result = await window.forgeDesk.gitPushTask(repository.id, input, taskId)
+
+              if (plan.mode === 'all-local-refs') {
+                const operationResults = result.operationResults.length > 0
+                  ? result.operationResults
+                  : [{ remote: remoteName, kind: 'all-local-branches' as const, ok: result.ok, stdout: result.stdout, stderr: result.stderr }]
+
+                for (const operation of operationResults) {
+                  const referenceLabel = operation.kind === 'all-local-tags' ? '全部本地 Tag' : '全部本地分支'
+                  pushResult = {
+                    repositoryId: repository.id,
+                    repositoryName: repository.name,
+                    remoteName: operation.remote,
+                    branch: referenceLabel,
+                    ok: operation.ok,
+                    message: operation.ok
+                      ? `${referenceLabel} → ${operation.remote}`
+                      : formatGitTaskOutput(operation.stderr || operation.stdout || `${referenceLabel} → ${operation.remote} 推送失败`),
+                    stdout: formatGitTaskOutput(operation.stdout),
+                    stderr: formatGitTaskOutput(operation.stderr)
+                  }
+                  pushResults.push(pushResult)
+                  await onRepositoryResult(pushResult)
+                }
+                continue
+              }
+
+              const pushedTarget = result.pushTargets.find((target) => target.remote === remoteName && target.branch === plan.branch)
+              const currentRepository = useForgeDeskStore.getState().repositories.find((item) => item.id === repository.id)
+
+              if (result.ok && currentRepository && startedRepository && pushedTarget) {
+                const nextRepository = mergeRepositoryPushTarget(currentRepository, startedRepository, pushedTarget, plan.targetBranch)
+                if (nextRepository !== currentRepository) {
+                  updateRepository(nextRepository)
+                }
+              }
+
+              const branchLabel = plan.targetBranch === plan.branch ? plan.branch : `${plan.branch} → ${plan.targetBranch}`
 
               pushResult = {
                 repositoryId: repository.id,
                 repositoryName: repository.name,
                 remoteName,
-                branch: group.branch,
+                branch: branchLabel,
                 ok: result.ok,
-                message: result.ok ? `${[group.branch, ...(request?.tagNames ?? [])].join('、')} -> ${remoteName}` : formatGitTaskOutput(result.stderr || result.stdout || `${group.branch} -> ${remoteName} 推送失败`),
+                message: result.ok ? `${[branchLabel, ...plan.tagNames].join('、')} → ${remoteName}` : formatGitTaskOutput(result.stderr || result.stdout || `${branchLabel} → ${remoteName} 推送失败`),
                 stdout: formatGitTaskOutput(result.stdout),
                 stderr: formatGitTaskOutput(result.stderr)
               }
             } catch (error) {
+              const branchLabel = plan.mode === 'all-local-refs'
+                ? '全部本地引用'
+                : plan.targetBranch === plan.branch ? plan.branch : `${plan.branch} → ${plan.targetBranch}`
               pushResult = {
                 repositoryId: repository.id,
                 repositoryName: repository.name,
                 remoteName,
-                branch: group.branch,
+                branch: branchLabel,
                 ok: false,
-                message: formatGitTaskOutput(getErrorMessage(error, `${project.name} / ${repository.name} 推送到 ${remoteName} 失败`)),
+                message: formatGitTaskOutput(getErrorMessage(error, `${project.name} / ${repository.name} ${branchLabel} 推送到 ${remoteName} 失败`)),
                 stderr: formatGitTaskOutput(getErrorMessage(error))
               }
             }
@@ -15721,11 +15606,10 @@ function ProjectOverview({
     }
 
     cancelledProjectGitTaskIdsRef.current.delete(taskId)
-    await persistProjectGitTaskLog(runningLog)
-    onOpenProjectGitTasks()
-    setProjectGitTaskRunning(project.id, action, true)
+    setProjectGitTaskRunning(runningLog, true)
 
     try {
+      await persistProjectGitTaskLog(runningLog)
       const completedRepositoryResults: ProjectGitRepositoryTaskResult[] = []
       let progressWrite = Promise.resolve()
       const persistRepositoryResult = async (result: ProjectGitRepositoryTaskResult): Promise<void> => {
@@ -15755,7 +15639,9 @@ function ProjectOverview({
 
       const failedCount = repositoryResults.filter((result) => !result.ok).length
       const successCount = repositoryResults.length - failedCount
-      const resultUnit = action === 'push' ? '个远端' : '个仓库'
+      const resultUnit = action === 'push'
+        ? pushRequest?.mode === 'all-local-refs' ? '项推送步骤' : '个远端'
+        : '个仓库'
       const status: ProjectGitTaskStatus = repositoryResults.length === 0
         ? 'skipped'
         : failedCount === 0
@@ -15772,14 +15658,12 @@ function ProjectOverview({
             ? `${actionLabel} 完成 ${successCount}${resultUnit}，失败 ${failedCount} 个`
             : `${actionLabel} 完成 ${successCount}${resultUnit}`
 
-      // Pushing only changes the remote. The repository result above already
-      // contains the refreshed local workspace/push status, so re-analyzing
-      // the full project history here is unnecessary and can be very
-      // expensive for large projects. The Log tree still needs a refresh so
-      // its remote refs reflect the successful push. Fetch needs the full
-      // analysis because it may introduce new remote commits.
+      // Push results patch only the relevant remote's status; workspace edits
+      // and concurrent task results stay intact. Avoid re-analyzing the full
+      // project history for a branch push, but refresh the Log tree's refs.
+      // Fetch/all-local-refs still need the full analysis.
       if (successCount > 0) {
-        if (action === 'fetch') {
+        if (action === 'fetch' || pushRequest?.mode === 'all-local-refs') {
           await refreshProjectAfterGitTask(project.id)
         } else {
           setProjectGitRefreshToken((current) => current + 1)
@@ -15820,7 +15704,7 @@ function ProjectOverview({
       })
       message.error(errorMessage)
     } finally {
-      setProjectGitTaskRunning(project.id, action, false)
+      setProjectGitTaskRunning(runningLog, false)
     }
   }
 
@@ -15894,6 +15778,8 @@ function ProjectOverview({
 
     projectWorkspaceStatusRefreshRef.current = true
 
+    let changed = false
+
     try {
       await Promise.all(
         repositoriesToRefresh.filter((repository) => repository.available).map(async (repository) => {
@@ -15905,9 +15791,11 @@ function ProjectOverview({
             if (
               nextRepository.hasChanges !== repository.hasChanges ||
               nextRepository.currentBranch !== repository.currentBranch ||
+              nextRepository.checkedOutCommit !== repository.checkedOutCommit ||
               nextRepository.ahead !== repository.ahead ||
               pushTargetsChanged
             ) {
+              changed = true
               updateRepository(nextRepository)
             }
           } catch (error) {
@@ -15915,6 +15803,10 @@ function ProjectOverview({
           }
         })
       )
+
+      if (changed) {
+        setProjectGitRefreshToken((current) => current + 1)
+      }
     } finally {
       projectWorkspaceStatusRefreshRef.current = false
     }
@@ -15930,23 +15822,23 @@ function ProjectOverview({
   }
 
   useEffect(() => {
-    if (!selectedProject || !window.forgeDesk) {
+    if (!selectedProject || !window.forgeDesk || !summaryVisible) {
       return
     }
 
     refreshSummary(selectedProject.id).catch((error) => setAnalysisGitError(createGitErrorGuidance(error, '读取 Git 数据')))
-  }, [selectedProject?.id, rangePreset, range.startDate, range.endDate])
+  }, [selectedProject?.id, rangePreset, range.startDate, range.endDate, summaryVisible])
 
   useEffect(() => {
-    if (!selectedProject || !window.forgeDesk) {
+    if (!selectedProject || !window.forgeDesk || !detailVisible || (workspaceNavigation && !['environments', 'monitoring', 'settings-runtime'].includes(workspaceRoute?.page ?? ''))) {
       return
     }
 
     refreshProjectServiceBindings(selectedProject.id).catch((error) => message.error(getErrorMessage(error)))
-  }, [selectedProject?.id, projectSettingsDrawerOpen])
+  }, [selectedProject?.id, projectSettingsDrawerOpen, detailVisible, workspaceRoute?.page])
 
   useEffect(() => {
-    if (!selectedProject || !window.forgeDesk) {
+    if (!selectedProject || !window.forgeDesk || !bindingsVisible) {
       return undefined
     }
 
@@ -15983,7 +15875,7 @@ function ProjectOverview({
     return () => {
       cancelled = true
     }
-  }, [selectedProject?.id, projectSettingsDrawerOpen])
+  }, [selectedProject?.id, projectSettingsDrawerOpen, bindingsVisible])
 
   useEffect(() => {
     projectRepositoriesRef.current = projectRepositories
@@ -16065,13 +15957,14 @@ function ProjectOverview({
       await window.forgeDesk.setProjectGroup({ groupId, projectId })
       await loadWorkspace()
       setProjectGroups(await window.forgeDesk.listProjectGroups())
+      setSelectedProjectRowIds([])
     } catch (error) {
       message.error(getErrorMessage(error, '更新项目分组失败'))
     }
   }
 
   useEffect(() => {
-    if (!selectedProject || projectRepositories.length === 0 || !window.forgeDesk) {
+    if (!detailVisible || !selectedProject || projectRepositories.length === 0 || !window.forgeDesk || (projectWindow && !projectGitWatchEnabled) || (workspaceNavigation && workspaceRoute?.page !== 'repositories')) {
       return
     }
 
@@ -16081,7 +15974,11 @@ function ProjectOverview({
     }, projectWorkspaceStatusRefreshIntervalMs)
 
     return () => window.clearInterval(intervalId)
-  }, [selectedProject?.id, projectRepositoryIds])
+  }, [projectGitWatchEnabled, projectRepositoryIds, projectWindow, selectedProject?.id, detailVisible, workspaceRoute?.page])
+
+  function updateProjectGitWatchEnabled(enabled: boolean): void {
+    setProjectGitWatchEnabled(writeStoredProjectGitWatchEnabled(enabled))
+  }
 
   useEffect(() => {
     if (focusProjectAppliedRef.current || !focusProjectId || !projects.some((project) => project.id === focusProjectId)) {
@@ -16091,10 +15988,10 @@ function ProjectOverview({
     focusProjectAppliedRef.current = true
     setSelectedProjectId(focusProjectId)
 
-    if (!isSimpleMode) {
+    if (projectWindow || !isSimpleMode) {
       setDetailProjectId(focusProjectId)
     }
-  }, [focusProjectId, isSimpleMode, projects, setSelectedProjectId])
+  }, [focusProjectId, isSimpleMode, projectWindow, projects, setSelectedProjectId])
 
   useEffect(() => {
     const nextTab = resolveProjectDetailTab(projectDetailTab, projectDetailTabAvailability)
@@ -16166,6 +16063,29 @@ function ProjectOverview({
     }
   }
 
+  async function pruneProjectRepositoryBranches(targetRepository: Repository): Promise<void> {
+    if (!window.forgeDesk || !selectedProject) return
+
+    setPruningProjectRepositoryId(targetRepository.id)
+    try {
+      const result: GitBranchPruneResult = await window.forgeDesk.pruneRepositoryBranches(targetRepository.id)
+      updateRepository(result.repository)
+      setProjectGitRepositoryId(targetRepository.id)
+      setProjectGitRefreshToken((current) => current + 1)
+      await refreshProjectAfterGitTask(selectedProject.id)
+      const summary = `本地删除 ${result.deletedLocalBranches.length} 个，远端删除 ${result.deletedRemoteBranches.length} 个，推送 ${result.pushedBranches.length} 次`
+      if (result.ok) {
+        message.success(`分支修剪完成：${summary}`)
+      } else {
+        message.warning(`分支修剪部分完成：${summary}。${formatGitTaskOutput(result.stderr)}`)
+      }
+    } catch (error) {
+      message.error(getErrorMessage(error, '分支修剪失败'))
+    } finally {
+      setPruningProjectRepositoryId(null)
+    }
+  }
+
   async function rescanSelectedProject(project: Project): Promise<void> {
     setRescanningProjectId(project.id)
 
@@ -16180,6 +16100,39 @@ function ProjectOverview({
     } finally {
       setRescanningProjectId(null)
     }
+  }
+
+  function confirmRemoveUnavailableRepository(repository: Repository): void {
+    Modal.confirm({
+      title: `移除 ${repository.name} 的仓库记录？`,
+      content: <>
+        <p>{repository.localPath}</p>
+        <p>将移除 ForgeDesk 中该仓库的记录及关联配置，不会删除本地目录或远端仓库。嵌套仓库记录会保留，需单独移除；以后重新扫描发现该仓库时会再次添加。</p>
+      </>,
+      okText: '移除记录',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        setRemovingRepositoryId(repository.id)
+        try {
+          await removeUnavailableRepositoryRecord(repository.id)
+          setProjectGitRepositoryId('')
+          setProjectGitRefreshToken(current => current + 1)
+          if (workspaceRoute?.repositoryId === repository.id) {
+            onWorkspaceNavigate?.(projectPage(repository.projectId, 'repositories'))
+          }
+          message.success('已移除仓库记录，本地文件未删除')
+          void refreshSummary(repository.projectId).catch(error => {
+            message.warning(getErrorMessage(error, '仓库记录已移除，但刷新提交统计失败'))
+          })
+        } catch (error) {
+          message.error(getErrorMessage(error, '移除仓库记录失败'))
+          throw error
+        } finally {
+          setRemovingRepositoryId(null)
+        }
+      }
+    })
   }
 
   function openProjectRemoteSettings(): void {
@@ -16235,6 +16188,7 @@ function ProjectOverview({
   }
 
   function openProjectDetail(project: Project): void {
+    if (workspaceNavigation) { onWorkspaceOpenProject?.(project.id); return }
     setSelectedProjectId(project.id)
     setProjectSettingsInitialModule(undefined)
     setProjectSettingsInitialGitTab(undefined)
@@ -16268,7 +16222,7 @@ function ProjectOverview({
     const deletedRepositoryIds = new Set(repositories.filter((repository) => repository.projectId === projectId).map((repository) => repository.id))
 
     setSelectedProjectRowIds((current) => current.filter((item) => item !== projectId))
-    setRunningProjectGitTaskKeys((current) => current.filter((item) => !item.startsWith(`${projectId}:`)))
+    setRunningProjectGitTasks((current) => current.filter((task) => task.projectId !== projectId))
     setProjectRepositoryCommitCounts((current) => omitRecordKeys(current, deletedRepositoryIds))
     setProjectServiceCounts((current) => omitRecordKeys(current, new Set([projectId])))
     setProjectPlaneAvailability((current) => omitRecordKeys(current, new Set([projectId])))
@@ -16313,10 +16267,11 @@ function ProjectOverview({
     })
   }
 
+  const selectedProjectsHavePushRepositories = selectedProjectRows.some((project) =>
+    getProjectRepositories(project).some((repository) => repository.available && repository.remotes.length > 0)
+  )
   const selectedProjectsHaveRepositories = selectedProjectRows.some((project) => getProjectRepositories(project).length > 0)
-  const selectedProjectsCanPush = selectedProjectRows.some((project) => hasProjectPushableTargets(getProjectRepositories(project)))
   const selectedProjectsFetching = selectedProjectRows.some((project) => isProjectGitTaskRunning(project.id, 'fetch'))
-  const selectedProjectsPushing = selectedProjectRows.some((project) => isProjectGitTaskRunning(project.id, 'push'))
   const projectListColumns: ColumnsType<Project> = [
     {
       title: '项目',
@@ -16414,12 +16369,20 @@ function ProjectOverview({
         const projectRepositories = getProjectRepositories(project)
         const hasRepositories = projectRepositories.length > 0
         const canCommitProject = hasProjectCommittableChanges(projectRepositories)
-        const canPushProject = hasProjectPushableTargets(projectRepositories)
+        const canPushProject = projectRepositories.some((repository) => repository.available && repository.remotes.length > 0)
 
         return (
           <Space size={8} wrap className="project-list-actions" onClick={(event) => event.stopPropagation()}>
             <Button size="small" icon={<DownloadOutlined />} loading={isProjectGitTaskRunning(project.id, 'fetch')} disabled={!hasRepositories} onClick={() => runProjectGitTask(project, 'fetch')}>
               Fetch
+            </Button>
+            <Button
+              size="small"
+              icon={<ExportOutlined />}
+              title="在独立窗口打开项目"
+              onClick={() => void onOpenProjectWindow(project.id)}
+            >
+              独立窗口
             </Button>
             <Button
               size="small"
@@ -16440,10 +16403,9 @@ function ProjectOverview({
               type={canPushProject ? 'primary' : 'default'}
               className={canPushProject ? 'project-action-attention project-action-push' : undefined}
               icon={<UploadOutlined />}
-              title={canPushProject ? '有未推送提交，可推送' : undefined}
-              loading={isProjectGitTaskRunning(project.id, 'push')}
+              title={canPushProject ? '选择分支并推送到远端' : undefined}
               disabled={!canPushProject}
-              onClick={() => runProjectGitTask(project, 'push')}
+              onClick={() => openProjectPushFromList(project)}
             >
               推送
             </Button>
@@ -16535,7 +16497,7 @@ function ProjectOverview({
       render: (_, project) => {
         const projectRepositories = getProjectRepositories(project)
         const canCommitProject = hasProjectCommittableChanges(projectRepositories)
-        const canPushProject = hasProjectPushableTargets(projectRepositories)
+        const canPushProject = projectRepositories.some((repository) => repository.available && repository.remotes.length > 0)
 
         return (
           <Dropdown
@@ -16557,7 +16519,7 @@ function ProjectOverview({
                 } else if (key === 'merge') {
                   setListMergeProjectId(project.id)
                 } else if (key === 'push') {
-                  void runProjectGitTask(project, 'push')
+                  openProjectPushFromList(project)
                 } else if (key === 'delete') {
                   confirmDeleteProject(project)
                 }
@@ -16611,8 +16573,87 @@ function ProjectOverview({
     ]
   }
 
+  function openProjectSettings(): void {
+    setProjectSettingsInitialModule(undefined)
+    setProjectSettingsInitialGitTab(undefined)
+    setProjectSettingsDrawerOpen(true)
+  }
+
+  function pruneSelectedProjectBranches(): void {
+    if (!selectedProjectGitRepository) return
+
+    Modal.confirm({
+      title: `修剪 ${selectedProjectGitRepository.name} 的分支？`,
+      content: '会先 Fetch 全部远端，并切换到 main。随后删除已合并到 main 的本地及远端分支；未合并的本地分支会推送到每个远端。工作区必须干净。',
+      okText: '执行修剪',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => pruneProjectRepositoryBranches(selectedProjectGitRepository)
+    })
+  }
+
+  function handleProjectDetailMoreAction(key: string): void {
+    if (!selectedProject) return
+
+    if (key === 'scan') {
+      void rescanSelectedProject(selectedProject)
+    } else if (key === 'settings') {
+      openProjectSettings()
+    } else if (key === 'prune') {
+      pruneSelectedProjectBranches()
+    } else if (key === 'tag-align') {
+      setProjectDetailTab('log-tree')
+      setProjectTagSyncOpenRequest((current) => current + 1)
+    } else if (key === 'release') {
+      setReleaseModalOpen(true)
+    } else if (key === 'deploy') {
+      setProjectDeploymentDrawerOpen(true)
+    } else if (key === 'review') {
+      setApprovalModalOpen(true)
+    } else if (key === 'delete') {
+      confirmDeleteProject(selectedProject)
+    }
+  }
+
+  const projectDetailMoreMenuItems: MenuProps['items'] = [
+    {
+      type: 'group',
+      label: '项目管理',
+      children: [
+        { key: 'scan', icon: <ReloadOutlined />, label: '扫描仓库', disabled: Boolean(rescanningProjectId) },
+        { key: 'settings', icon: <SettingOutlined />, label: '设置' },
+        ...(isSimpleMode ? [{ key: 'deploy', icon: <CloudOutlined />, label: '部署', disabled: projectRepositories.length === 0 }] : [])
+      ]
+    },
+    {
+      type: 'group',
+      label: 'Git 操作',
+      children: [
+        { key: 'prune', icon: <ToolOutlined />, label: '分支修剪', disabled: !selectedProjectGitRepository || Boolean(pruningProjectRepositoryId) },
+        { key: 'tag-align', icon: <TagOutlined />, label: 'Tag 对齐', disabled: !selectedProjectGitRepository }
+      ]
+    },
+    ...(!isSimpleMode ? [{
+      type: 'group' as const,
+      label: '发布与审核',
+      children: [
+        { key: 'release', icon: <GithubOutlined />, label: '发布版本', disabled: projectRepositories.length === 0 },
+        { key: 'review', icon: <CheckCircleOutlined />, label: '快速审核', disabled: projectRepositories.length === 0 }
+      ]
+    }] : []),
+    ...(!isSimpleMode ? [{ type: 'divider' as const }] : []),
+    ...(!isSimpleMode ? [{
+      key: 'delete',
+      icon: <DeleteOutlined />,
+      label: '删除项目',
+      danger: true,
+      disabled: Boolean(deletingProjectId)
+    }] : [])
+  ]
+
+  if (workspaceNavigation) projectListColumns.push({title:'归档',key:'archive',render:(_,project)=><Button size="small" onClick={()=>void setProjectArchived({id:project.id,archived:!project.archivedAt}).then(()=>message.success(project.archivedAt?'项目已恢复，原关联保持不变':'项目已归档，后台任务继续运行')).catch(error=>message.error(getErrorMessage(error)))}>{project.archivedAt?'恢复':'归档'}</Button>})
   return (
-    <section className="workspace-section project-workspace">
+    <section className={`workspace-section project-workspace${workspaceNavigation ? ' workspace-production-project' : ''}`}>
       <Modal
         open={projectGroupModalOpen}
         title="项目分组"
@@ -16641,10 +16682,10 @@ function ProjectOverview({
           )) : <Typography.Text type="secondary">还没有自定义分组，项目将显示在未分组中。</Typography.Text>}
         </Space>
       </Modal>
-      {!selectedProject ? (
+      {!selectedProject && !workspaceNavigation ? (
         <div className="section-heading">
           <div>
-            <Typography.Title level={2}>项目</Typography.Title>
+            <Typography.Title level={2}>{workspaceArchived ? '已归档项目' : '项目'}</Typography.Title>
             <Typography.Text type="secondary">
               {isSimpleMode ? '项目、仓库和发布状态集中管理。' : '一行一个项目，直接管理 Fetch、提交、合并和推送任务。'}
             </Typography.Text>
@@ -16655,6 +16696,7 @@ function ProjectOverview({
                 任务日志
               </Button>
             ) : null}
+            {workspaceNavigation ? <Button onClick={() => onWorkspaceNavigate?.(globalPage('projects', workspaceArchived ? 'list' : 'archived'))}>{workspaceArchived ? '当前项目' : '归档项目'}</Button> : null}
             <Button type="primary" icon={<PlusOutlined />} onClick={onCreateProject}>
               创建项目
             </Button>
@@ -16662,7 +16704,7 @@ function ProjectOverview({
         </div>
       ) : null}
 
-      {projects.length === 0 ? (
+      {workspaceNavigation && !selectedProject ? null : projects.length === 0 ? (
         <div className="panel empty-project-panel">
           <Empty description="还没有项目" />
           <Space>
@@ -16677,16 +16719,17 @@ function ProjectOverview({
           <div className="project-list-panel">
             <div className="project-list-heading">
               <div>
-                <Typography.Title level={4}>项目列表</Typography.Title>
+                <Typography.Title level={4}>
+                  项目列表 · {activeProjectListGroupOption?.label ?? '全部'}
+                </Typography.Title>
                 <Space size={8} wrap>
                   <Typography.Text type="secondary">
-                    {isSimpleMode ? '点击项目直接进入工作台，更多操作收在项目菜单中。' : '选中多个项目后，可以并发 Fetch 或推送。'}
+                    {activeProjectListGroupOption?.projectCount ?? 0} 个项目 · {isSimpleMode ? '点击项目直接进入工作台，更多操作收在项目菜单中。' : '选中多个项目后，可以并发 Fetch 或推送。'}
                   </Typography.Text>
                   {favoriteProjectCount > 0 ? <Tag color="gold">已收藏 {favoriteProjectCount}</Tag> : null}
                 </Space>
               </div>
               <Space wrap>
-                <Button icon={<FolderOpenOutlined />} onClick={() => openProjectGroupEditor()}>管理分组</Button>
                 {!isSimpleMode ? (
                   <>
                     <Button
@@ -16699,8 +16742,7 @@ function ProjectOverview({
                     </Button>
                     <Button
                       icon={<UploadOutlined />}
-                      loading={selectedProjectsPushing}
-                      disabled={selectedProjectRows.length === 0 || !selectedProjectsCanPush}
+                      disabled={selectedProjectRows.length === 0 || !selectedProjectsHavePushRepositories}
                       onClick={() => runSelectedProjectsGitTask('push')}
                     >
                       推送所选
@@ -16710,74 +16752,124 @@ function ProjectOverview({
                 <Button size="small" icon={<PlusOutlined />} onClick={onCreateProject} />
               </Space>
             </div>
-            <Table<Project>
-              className={`project-list-table${isSimpleMode ? ' simple-project-list-table' : ''}`}
-              rowKey="id"
-              size="middle"
-              tableLayout="fixed"
-              columns={isSimpleMode ? simpleProjectListColumns : projectListColumns}
-              dataSource={sortedProjects}
-              pagination={false}
-              rowSelection={
-                isSimpleMode
-                  ? undefined
-                  : {
-                      selectedRowKeys: selectedProjectRowIds,
-                      onChange: (keys) => setSelectedProjectRowIds(keys.map(String))
-                    }
-              }
-              onRow={(project) => ({
-                className: 'project-list-clickable-row',
-                onClick: (event) => {
-                  if (isProjectListInteractiveTarget(event.target)) {
-                    return
-                  }
-
-                  openProjectDetail(project)
+            <div className="project-group-filter" aria-label="项目分组筛选">
+              <Input.Search aria-label="查找项目" placeholder="搜索项目名称或目录" allowClear value={projectSearch} onChange={event=>setProjectSearch(event.target.value)} style={{width:240}} />
+              {projectListGroupOptions.map((option) => (
+                <Button
+                  key={option.key}
+                  size="small"
+                  type={option.key === activeProjectListGroupFilter ? 'primary' : 'default'}
+                  className="project-group-filter-option"
+                  onClick={() => selectProjectListGroupFilter(option.key)}
+                >
+                  {option.label} <span>{option.projectCount}</span>
+                </Button>
+              ))}
+              <Button
+                size="small"
+                icon={<FolderOpenOutlined />}
+                className="project-group-filter-manage"
+                onClick={() => openProjectGroupEditor()}
+              >
+                管理分组
+              </Button>
+            </div>
+            {visibleProjects.length > 0 ? (
+              <Table<Project>
+                className={`project-list-table${isSimpleMode ? ' simple-project-list-table' : ''}`}
+                rowKey="id"
+                size="middle"
+                tableLayout="fixed"
+                columns={isSimpleMode ? simpleProjectListColumns : projectListColumns}
+                dataSource={visibleProjects}
+                pagination={false}
+                rowSelection={
+                  isSimpleMode
+                    ? undefined
+                    : {
+                        selectedRowKeys: selectedProjectRowIds,
+                        onChange: (keys) => setSelectedProjectRowIds(keys.map(String))
+                      }
                 }
-              })}
-            />
-            {listCommitProject && (
-              <GitCommitModal
-                open={Boolean(listCommitProject)}
-                repositories={listCommitProjectRepositories}
-                initialRepositoryId={listCommitInitialRepository?.id}
-                onClose={() => setListCommitProjectId(null)}
-                onChanged={() => refreshProjectAfterGitTask(listCommitProject.id)}
+                onRow={(project) => ({
+                  className: 'project-list-clickable-row',
+                  onClick: (event) => {
+                    if (isProjectListInteractiveTarget(event.target)) {
+                      return
+                    }
+
+                    openProjectDetail(project)
+                  }
+                })}
               />
+            ) : (
+              <div className="project-group-filter-empty">
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={activeProjectListGroupFilter === 'favorites'
+                    ? '还没有收藏项目'
+                    : activeProjectListGroupFilter === 'ungrouped'
+                      ? '所有项目都已归入分组'
+                      : `“${activeProjectListGroupOption?.label ?? '当前'}”分组还没有项目`}
+                >
+                  <Button icon={<FolderOpenOutlined />} onClick={() => openProjectGroupEditor()}>
+                    管理分组
+                  </Button>
+                </Empty>
+              </div>
             )}
           </div>
         </div>
       ) : (
-        <div className="project-detail-page">
-          <div className="module-back-row">
-            <ModuleBackButton
-              label="返回项目列表"
-              onClick={() => {
-                setDetailProjectId(null)
-              }}
-            />
-          </div>
+        <div className={`project-detail-page${projectWindow ? ' is-project-window' : sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
           <div className="project-detail-panel">
+            <div className="project-detail-sticky-header-slot" aria-hidden="true" />
+            <div className="project-detail-sticky-header" aria-label={`当前项目：${selectedProject.name}`}>
+              <Button
+                type="text"
+                className="project-detail-back-button"
+                icon={<ArrowLeftOutlined />}
+                aria-label="返回项目列表"
+                title="返回项目列表"
+                onClick={() => setDetailProjectId(null)}
+              />
+              <div className="project-detail-sticky-identity">
+                <Typography.Title level={3} title={selectedProject.name} className="project-detail-sticky-name">
+                  {selectedProject.name}
+                </Typography.Title>
+                <Tag color={selectedProject.status === 'warning' ? 'orange' : selectedProject.status === 'needs-setup' ? 'gold' : 'green'}>
+                  {selectedProject.status === 'warning' ? '需要关注' : selectedProject.status === 'needs-setup' ? '待设置' : '正常'}
+                </Tag>
+                <Button
+                  type="text"
+                  className={`project-favorite-button project-detail-favorite-button${selectedProject.isFavorite ? ' is-active' : ''}`}
+                  icon={selectedProject.isFavorite ? <StarFilled /> : <StarOutlined />}
+                  loading={updatingFavoriteProjectId === selectedProject.id}
+                  aria-label={selectedProject.isFavorite ? `取消收藏项目 ${selectedProject.name}` : `收藏项目 ${selectedProject.name}`}
+                  aria-pressed={selectedProject.isFavorite}
+                  title={selectedProject.isFavorite ? '取消收藏' : '收藏并置顶'}
+                  onClick={() => void toggleProjectFavorite(selectedProject)}
+                />
+                <Button
+                  size="small"
+                  icon={<ExportOutlined />}
+                  aria-label={`在独立窗口打开项目 ${selectedProject.name}`}
+                  title="在独立窗口打开项目"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    void onOpenProjectWindow(selectedProject.id)
+                  }}
+                >
+                  独立窗口
+                </Button>
+                <Typography.Text type="secondary" className="project-detail-sticky-tab">
+                  {activeProjectDetailTabLabel}
+                </Typography.Text>
+              </div>
+            </div>
             <div className="project-detail-heading">
               <div className="project-title-stack">
                 <div className="project-title-content">
-                  <Space size={8} align="center" className="project-title-row">
-                    <Typography.Title level={3}>{selectedProject.name}</Typography.Title>
-                    <Tag color={selectedProject.status === 'warning' ? 'orange' : selectedProject.status === 'needs-setup' ? 'gold' : 'green'}>
-                      {selectedProject.status === 'warning' ? '需要关注' : selectedProject.status === 'needs-setup' ? '待设置' : '正常'}
-                    </Tag>
-                    <Button
-                      type="text"
-                      className={`project-favorite-button project-detail-favorite-button${selectedProject.isFavorite ? ' is-active' : ''}`}
-                      icon={selectedProject.isFavorite ? <StarFilled /> : <StarOutlined />}
-                      loading={updatingFavoriteProjectId === selectedProject.id}
-                      aria-label={selectedProject.isFavorite ? `取消收藏项目 ${selectedProject.name}` : `收藏项目 ${selectedProject.name}`}
-                      aria-pressed={selectedProject.isFavorite}
-                      title={selectedProject.isFavorite ? '取消收藏' : '收藏并置顶'}
-                      onClick={() => void toggleProjectFavorite(selectedProject)}
-                    />
-                  </Space>
                   <Typography.Text className="table-text" type="secondary" ellipsis={{ tooltip: selectedProject.workspacePath }}>
                     {selectedProject.workspacePath}
                   </Typography.Text>
@@ -16810,77 +16902,48 @@ function ProjectOverview({
                   {selectedProject.description ? <Typography.Text type="secondary" className="project-detail-description" title={selectedProject.description}>{selectedProject.description}</Typography.Text> : null}
                 </div>
               </div>
-              <Space wrap className="project-detail-actions">
-                <Button
-                  icon={<ReloadOutlined />}
-                  loading={rescanningProjectId === selectedProject.id}
-                  onClick={() => rescanSelectedProject(selectedProject)}
-                >
-                  扫描仓库
-                </Button>
-                {!isSimpleMode ? (
-                  <Button danger icon={<DeleteOutlined />} loading={deletingProjectId === selectedProject.id} onClick={() => confirmDeleteProject(selectedProject)}>
-                    删除项目
-                  </Button>
-                ) : null}
-                <Button
-                  icon={<SettingOutlined />}
-                  onClick={() => {
-                    setProjectSettingsInitialModule(undefined)
-                    setProjectSettingsInitialGitTab(undefined)
-                    setProjectSettingsDrawerOpen(true)
-                  }}
-                >
-                  设置
-                </Button>
-                <Button icon={<SaveOutlined />} disabled={!projectHasCommittableChanges} onClick={() => setCommitModalOpen(true)}>
-                  提交
-                </Button>
-                {!isSimpleMode ? (
-                  <Button icon={<GithubOutlined />} disabled={projectRepositories.length === 0} onClick={() => setReleaseModalOpen(true)}>
-                    发布版本
-                  </Button>
-                ) : null}
-                <Button icon={<CloudOutlined />} disabled={projectRepositories.length === 0} onClick={() => setProjectDeploymentDrawerOpen(true)}>
-                  {isSimpleMode ? '部署' : '项目发布'}
-                </Button>
-                <Button
-                  icon={<UploadOutlined />}
-                  loading={selectedProject ? isProjectGitTaskRunning(selectedProject.id, 'push') : false}
-                  disabled={projectRepositories.length === 0 || (selectedProject ? isProjectGitTaskRunning(selectedProject.id, 'push') : false)}
-                  title={projectHasPushableTargets ? '推送待提交的分支和可选版本 Tag' : '没有待推送提交时，也可选择版本 Tag 推送'}
-                  onClick={() => setPushModalOpen(true)}
-                >
-                  推送
-                </Button>
-                <Button icon={<BranchesOutlined />} disabled={projectRepositories.length === 0} onClick={() => setMergeModalOpen(true)}>
-                  合并
-                </Button>
-                <Button
-                  icon={<TagOutlined />}
-                  disabled={!selectedProjectGitRepository}
-                  onClick={() => {
-                    setProjectDetailTab('log-tree')
-                    setProjectTagSyncOpenRequest((current) => current + 1)
-                  }}
-                >
-                  Tag 对齐
-                </Button>
-                {!isSimpleMode ? (
-                  <Button icon={<CheckCircleOutlined />} disabled={projectRepositories.length === 0} onClick={() => setApprovalModalOpen(true)}>
-                    快速审核
-                  </Button>
-                ) : null}
-                <Button
-                  type="primary"
-                  icon={<DownloadOutlined />}
-                  loading={Boolean(selectedProjectGitRepository && syncingProjectRepositoryId === selectedProjectGitRepository.id)}
-                  disabled={!selectedProjectGitRepository}
-                  onClick={() => selectedProjectGitRepository && syncProjectRepository(selectedProjectGitRepository)}
-                >
-                  Fetch
-                </Button>
-              </Space>
+              <div className="project-detail-actions" aria-label="项目操作">
+                <div className="project-action-group project-action-group-core">
+                  <Typography.Text type="secondary" className="project-action-group-label">Git 操作</Typography.Text>
+                  <Space wrap size={8}>
+                    <Button
+                      type="primary"
+                      icon={<DownloadOutlined />}
+                      loading={Boolean(selectedProjectGitRepository && syncingProjectRepositoryId === selectedProjectGitRepository.id)}
+                      disabled={!selectedProjectGitRepository}
+                      onClick={() => selectedProjectGitRepository && syncProjectRepository(selectedProjectGitRepository)}
+                    >
+                      Fetch
+                    </Button>
+                    <Button icon={<SaveOutlined />} disabled={!projectHasCommittableChanges} onClick={() => setCommitModalOpen(true)}>
+                      提交
+                    </Button>
+                    <Button
+                      icon={<UploadOutlined />}
+                      disabled={projectRepositories.length === 0}
+                      title={projectHasPushableTargets ? '推送待提交的分支和可选版本 Tag' : '没有待推送提交时，也可选择版本 Tag 推送'}
+                      onClick={() => setPushModalOpen(true)}
+                    >
+                      推送
+                    </Button>
+                    <Button icon={<BranchesOutlined />} disabled={projectRepositories.length === 0} onClick={() => setMergeModalOpen(true)}>
+                      合并
+                    </Button>
+                  </Space>
+                </div>
+                <div className="project-action-group project-action-group-secondary">
+                  <Typography.Text type="secondary" className="project-action-group-label">其他操作</Typography.Text>
+                  <Dropdown
+                    trigger={['click']}
+                    menu={{
+                      items: projectDetailMoreMenuItems,
+                      onClick: ({ key }) => handleProjectDetailMoreAction(key)
+                    }}
+                  >
+                    <Button icon={<MoreOutlined />}>更多操作</Button>
+                  </Dropdown>
+                </div>
+              </div>
             </div>
 
             <GitCommitModal
@@ -16895,10 +16958,22 @@ function ProjectOverview({
               repositories={projectRepositories}
               initialRepositoryId={selectedProjectGitRepository?.id}
               onClose={() => setPushModalOpen(false)}
-              onStartTask={({ repository, remoteNames, branch, tagNames }) => {
-                if (selectedProject) {
-                  void runProjectGitTask(selectedProject, 'push', { repositoryId: repository.id, remoteNames, branch, tagNames })
+              onStartTask={(input) => {
+                if (!selectedProject) {
+                  return
                 }
+
+                const pushRequest: ProjectGitPushRequest = input.mode === 'all-local-refs'
+                  ? { repositoryId: input.repository.id, remoteNames: input.remoteNames, mode: 'all-local-refs' }
+                  : {
+                      repositoryId: input.repository.id,
+                      remoteNames: input.remoteNames,
+                      mode: 'branch',
+                      branch: input.branch,
+                      targetBranch: input.targetBranch,
+                      tagNames: input.tagNames
+                    }
+                void runProjectGitTask(selectedProject, 'push', pushRequest)
               }}
               onChanged={(repository) => selectedProject && refreshProjectGitData(selectedProject.id, repository)}
             />
@@ -16941,6 +17016,7 @@ function ProjectOverview({
                 contributors={summary?.contributors ?? []}
                 initialModule={projectSettingsInitialModule}
                 initialGitTab={projectSettingsInitialGitTab}
+                visible={projectSettingsDrawerOpen}
                 onSummaryChanged={() => refreshSummary(selectedProject.id)}
                 onBranchTagsChanged={() => setBranchTagRefreshToken((current) => current + 1)}
               />
@@ -16956,20 +17032,53 @@ function ProjectOverview({
                 project={selectedProject}
                 repositories={projectRepositories}
                 open={projectDeploymentDrawerOpen}
+                onConfigureConnection={() => {
+                  setProjectDeploymentDrawerOpen(false)
+                  setProjectSettingsInitialModule('services')
+                  setProjectSettingsDrawerOpen(true)
+                }}
               />
             </Drawer>
 
+            {workspaceNavigation && workspaceRoute ? <>
+              {workspaceRoute.page === 'repositories' && workspaceRoute.repositoryId && selectedProjectGitRepository ? <RepositoryWorkspaceHeader
+                repository={selectedProjectGitRepository}
+                repositories={projectRepositories}
+                view={workspaceRepositoryView}
+                onBack={() => onWorkspaceNavigate?.({ ...projectPage(selectedProject.id, 'repositories'), view: 'directory' })}
+                onSelect={repositoryId => onWorkspaceNavigate?.({ ...workspaceRoute, repositoryId })}
+                onViewChange={view => onWorkspaceNavigate?.({ ...workspaceRoute, view })}
+                branchControl={<RepositoryBranchControl repository={selectedProjectGitRepository} repositories={projectRepositories} showRepositorySelector={false} switching={switchingProjectRepositoryId===selectedProjectGitRepository.id} onSwitchBranch={switchProjectRepositoryBranch} />}
+                actions={<>
+                  <Button type="text" icon={<ReloadOutlined />} disabled={!selectedProjectGitRepository.available} loading={!!syncingProjectRepositoryId} onClick={()=>void syncProjectRepository(selectedProjectGitRepository)}>Fetch</Button>
+                  <Button disabled={!selectedProjectGitRepository.available} onClick={()=>setPushModalOpen(true)}>推送</Button>
+                  <Button type="primary" disabled={!selectedProjectGitRepository.available} onClick={()=>setCommitModalOpen(true)}>提交</Button>
+                  <Dropdown trigger={['click']} menu={{items:[{key:'merge',label:'合并与冲突处理',disabled:!selectedProjectGitRepository.available},{key:'tags',label:'标签对齐',disabled:!selectedProjectGitRepository.available},{key:'prune',label:'分支修剪…',danger:true,disabled:!selectedProjectGitRepository.available},{type:'divider'},{key:'release',label:'版本发布与移动端分发',disabled:!selectedProjectGitRepository.available},{key:'review',label:'发布审批',disabled:!selectedProjectGitRepository.available},{key:'logs',label:'多仓库任务日志'},{type:'divider'},{key:'settings',label:'远端与仓库设置'}],onClick:({key})=>{
+                    if(key==='commit')setCommitModalOpen(true)
+                    else if(key==='push')setPushModalOpen(true)
+                    else if(key==='merge')setMergeModalOpen(true)
+                    else if(key==='tags'){setProjectTagSyncOpenRequest(value=>value+1);onWorkspaceNavigate?.({...workspaceRoute,view:'history'})}
+                    else if(key==='prune')void pruneSelectedProjectBranches()
+                    else if(key==='release')setReleaseModalOpen(true)
+                    else if(key==='review')setApprovalModalOpen(true)
+                    else if(key==='logs')onOpenProjectGitTasks()
+                    else onWorkspaceNavigate?.(projectPage(selectedProject.id,'settings-repositories'))
+                  }}}><Button type="text" icon={<MoreOutlined />} aria-label="更多仓库操作" /></Dropdown>
+                </>}
+              /> : null}
+            </> : null}
             <GitErrorNotice guidance={analysisGitError} onClose={() => setAnalysisGitError(null)} />
 
             {showProjectRepositorySummary && selectedProjectGitRepository && (
               <RepositorySummaryStrip
+                compact={workspaceNavigation}
                 activeRepository={selectedProjectGitRepository}
                 repositories={projectRepositories}
                 selectedRepositoryId={selectedProjectGitRepository.id}
                 commitCount={selectedProjectGitCommitCount}
                 switchingRepositoryId={switchingProjectRepositoryId}
                 fetchingRepositoryId={syncingProjectRepositoryId}
-                onRepositoryChange={setProjectGitRepositoryId}
+                onRepositoryChange={id=>workspaceRoute?onWorkspaceNavigate?.({...workspaceRoute,repositoryId:id}):setProjectGitRepositoryId(id)}
                 onSwitchBranch={switchProjectRepositoryBranch}
                 onCommitRepository={openProjectRepositoryCommit}
                 onPushRepository={openProjectRepositoryPush}
@@ -16979,6 +17088,7 @@ function ProjectOverview({
             )}
 
             <Tabs
+              className={workspaceNavigation ? 'project-detail-tabs' : undefined}
               destroyOnHidden={false}
               activeKey={activeProjectDetailTab}
               onChange={(key) => {
@@ -16991,6 +17101,45 @@ function ProjectOverview({
                 }
               }}
               items={[
+                ...(workspaceNavigation && workspaceRoute ? [{ key: 'workspace', label: routeLabel(workspaceRoute), children: <>
+                  {workspaceRoute.page === 'overview' ? <><ProgressOverview project={selectedProject} onNavigate={onWorkspaceNavigate!} /><Space wrap><Button onClick={() => onOpenProjectWindow(selectedProject.id)}>独立窗口</Button><Button onClick={() => void toggleProjectFavorite(selectedProject)}>{selectedProject.isFavorite ? '取消收藏' : '收藏项目'}</Button><Button onClick={() => void setProjectArchived({id:selectedProject.id, archived:!selectedProject.archivedAt}).catch(error=>message.error(getErrorMessage(error)))}>{selectedProject.archivedAt ? '恢复项目' : '归档项目'}</Button></Space></> : null}
+                  {workspaceRoute.page === 'tasks' && workspaceVisible ? <ProjectTasksPanel key={selectedProject.id}
+                    projectId={selectedProject.id} entityId={workspaceRoute.entityId}
+                    summaryFilter={workspaceRoute.taskSummaryFilter}
+                    onSummaryFilterChange={taskSummaryFilter => onWorkspaceNavigate?.({ ...workspaceRoute, taskSummaryFilter, entityId: undefined })}
+                    onSelect={entityId => onWorkspaceNavigate?.({ ...workspaceRoute, entityId })}
+                    onOpenProject={id => onWorkspaceNavigate?.(projectPage(id, 'tasks'))} /> : null}
+                  {workspaceRoute.page === 'repositories' ? !workspaceRoute.repositoryId ? <>
+                    <RepositoryDirectory
+                      repositories={projectRepositories}
+                      onSelect={(repositoryId, view) => onWorkspaceNavigate?.({...workspaceRoute, repositoryId, view})}
+                      onConfigure={() => onWorkspaceNavigate?.(projectPage(selectedProject.id, 'settings-repositories'))}
+                      onRescan={() => void rescanSelectedProject(selectedProject)}
+                      rescanning={!!rescanningProjectId}
+                      onInitialize={() => void initializeSelectedProjectRepository(selectedProject)}
+                      onRemove={confirmRemoveUnavailableRepository}
+                      removingRepositoryId={removingRepositoryId}
+                    />
+                  </> : !selectedProjectGitRepository?.available ? <Alert
+                    type="warning"
+                    showIcon
+                    message="仓库当前不可用"
+                    description={selectedProjectGitRepository?.scanError || '当前扫描未发现仓库；原记录仍保留。请检查目录或重新扫描。'}
+                    action={<Space wrap>
+                      <Button loading={!!rescanningProjectId} onClick={() => void rescanSelectedProject(selectedProject)}>重新扫描</Button>
+                      {selectedProjectGitRepository && !selectedProjectGitRepository.active ? <Button danger disabled={!!rescanningProjectId} loading={removingRepositoryId === selectedProjectGitRepository.id} onClick={() => confirmRemoveUnavailableRepository(selectedProjectGitRepository)}>移除记录</Button> : null}
+                    </Space>}
+                  /> : workspaceRepositoryView === 'branches' ? <div className="repository-branches-panel">
+                    {['本地','远端'].map(kind=><section key={kind}><h2>{kind}分支 <span>{(kind==='本地'?selectedProjectGitRepository.branches:selectedProjectGitRepository.remoteBranches).length}</span></h2><List locale={{emptyText:`暂无${kind}分支`}} dataSource={kind==='本地'?selectedProjectGitRepository.branches:selectedProjectGitRepository.remoteBranches} renderItem={name=><List.Item><Space><BranchesOutlined/><Typography.Text>{name}</Typography.Text>{kind==='本地'&&name===selectedProjectGitRepository.currentBranch?<span className="repository-current-branch">当前</span>:null}</Space></List.Item>}/></section>)}
+                  </div> : <GitWorkspacePanel compact key={workspaceRoute.repositoryId} repositories={projectRepositories.filter(item=>item.id===workspaceRoute.repositoryId)} /> : null}
+                  {['environments', 'deployments', 'monitoring', 'domains'].includes(workspaceRoute.page) ? <ProjectOperationsWorkspace key={selectedProject.id} project={selectedProject} repositories={projectRepositories} view={workspaceRoute.page as OperationsView} route={workspaceRoute} visible={workspaceVisible} onNavigate={onWorkspaceNavigate!} onRelease={() => setReleaseModalOpen(true)} onApproval={() => setApprovalModalOpen(true)} /> : null}
+                  {workspaceRoute.page.startsWith('settings-') ? <>
+                    <Typography.Title level={3}>{routeLabel(workspaceRoute)}</Typography.Title>
+                    {workspaceRoute.page === 'settings-runtime' ? <ProjectDeploymentPanel key={selectedProject.id} project={selectedProject} repositories={projectRepositories} open={workspaceVisible} configurationOnly /> : null}
+                    <ProjectSettingsPanel project={selectedProject} repositories={projectRepositories} contributors={summary?.contributors??[]} onSummaryChanged={()=>refreshProjectAfterGitTask(selectedProject.id)} onBranchTagsChanged={()=>setBranchTagRefreshToken(value=>value+1)} initialModule={workspaceRoute.page==='settings-general'?'basic':workspaceRoute.page==='settings-repositories'?'git':workspaceRoute.page==='settings-runtime'?'services':'plane'} allowedModules={workspaceRoute.page==='settings-general'?['basic','people']:workspaceRoute.page==='settings-repositories'?['git','branches']:workspaceRoute.page==='settings-runtime'?['services','release','cloudflare']:['plane','codex']} />
+                    {workspaceRoute.page === 'settings-integrations' ? <ProjectPlanePanel project={selectedProject} onOpenGlobalSettings={onOpenSettings} onOpenProjectSettings={()=>setProjectSettingsDrawerOpen(true)} /> : null}
+                  </> : null}
+                </> }] : []),
                 {
                   key: 'data',
                   label: '数据',
@@ -17072,6 +17221,7 @@ function ProjectOverview({
                   label: 'Log 树',
                   children: (
                     <ProjectLogTreePanel
+                      compactHeading={workspaceNavigation}
                       repositories={projectRepositories}
                       repositoryId={projectGitRepositoryId}
                       view="log"
@@ -17079,10 +17229,16 @@ function ProjectOverview({
                       branchTagRefreshToken={branchTagRefreshToken}
                       tagSyncOpenRequest={projectTagSyncOpenRequest}
                       onCommitCountChange={recordProjectRepositoryCommitCount}
-                      onRepositoryChange={setProjectGitRepositoryId}
+                      onRepositoryChange={id=>workspaceRoute?onWorkspaceNavigate?.({...workspaceRoute,repositoryId:id}):setProjectGitRepositoryId(id)}
                       initializingProjectRepository={initializingProjectId === selectedProject.id}
                       onInitializeProjectRepository={() => void initializeSelectedProjectRepository(selectedProject)}
                       onOpenProjectRemoteSettings={openProjectRemoteSettings}
+                      showGitWatchControl={projectWindow}
+                      gitWatchEnabled={projectGitWatchEnabled}
+                      onGitWatchEnabledChange={updateProjectGitWatchEnabled}
+                      showLogRefreshControl={projectWindow}
+                      logRefreshEnabled={projectWindow && gitLogRefreshPreferences.autoRefreshEnabled}
+                      onLogRefreshEnabledChange={projectWindow ? (enabled) => setGitLogRefreshPreferences({ ...gitLogRefreshPreferences, autoRefreshEnabled: enabled }) : undefined}
                     />
                   )
                 },
@@ -17091,16 +17247,23 @@ function ProjectOverview({
                   label: '多端对齐',
                   children: (
                     <ProjectLogTreePanel
+                      compactHeading={workspaceNavigation}
                       repositories={projectRepositories}
                       repositoryId={projectGitRepositoryId}
                       view="alignment"
                       refreshToken={projectGitRefreshToken}
                       branchTagRefreshToken={branchTagRefreshToken}
                       onCommitCountChange={recordProjectRepositoryCommitCount}
-                      onRepositoryChange={setProjectGitRepositoryId}
+                      onRepositoryChange={id=>workspaceRoute?onWorkspaceNavigate?.({...workspaceRoute,repositoryId:id}):setProjectGitRepositoryId(id)}
                       initializingProjectRepository={initializingProjectId === selectedProject.id}
                       onInitializeProjectRepository={() => void initializeSelectedProjectRepository(selectedProject)}
                       onOpenProjectRemoteSettings={openProjectRemoteSettings}
+                      showGitWatchControl={projectWindow}
+                      gitWatchEnabled={projectGitWatchEnabled}
+                      onGitWatchEnabledChange={updateProjectGitWatchEnabled}
+                      showLogRefreshControl={projectWindow}
+                      logRefreshEnabled={projectWindow && gitLogRefreshPreferences.autoRefreshEnabled}
+                      onLogRefreshEnabledChange={projectWindow ? (enabled) => setGitLogRefreshPreferences({ ...gitLogRefreshPreferences, autoRefreshEnabled: enabled }) : undefined}
                     />
                   )
                 },
@@ -17143,7 +17306,7 @@ function ProjectOverview({
                   )
                 }
               ]
-                .filter((item) => visibleProjectDetailTabs.some((tab) => tab.key === item.key))
+                .filter((item) => workspaceNavigation ? item.key === activeProjectDetailTab : visibleProjectDetailTabs.some((tab) => tab.key === item.key))
                 .sort(
                   (left, right) =>
                     visibleProjectDetailTabs.findIndex((tab) => tab.key === left.key) -
@@ -17153,6 +17316,7 @@ function ProjectOverview({
           </div>
         </div>
       )}
+      {listCommitProject ? <GitCommitModal open repositories={listCommitProjectRepositories} initialRepositoryId={listCommitInitialRepository?.id} onClose={() => setListCommitProjectId(null)} onChanged={() => refreshProjectAfterGitTask(listCommitProject.id)} /> : null}
       <GitMergeModal
         open={Boolean(listMergeProject)}
         repositories={listMergeProjectRepositories}
@@ -17309,8 +17473,8 @@ function ProjectGitTaskLogDrawer({
                                 {result.remoteName ? <Tag>{result.remoteName}</Tag> : null}
                               </Space>
                               <Typography.Text type={result.ok ? undefined : 'danger'}>{result.message}</Typography.Text>
-                              {result.stdout ? <pre className="project-git-task-output">{result.stdout}</pre> : null}
-                              {result.stderr ? <pre className="project-git-task-output is-error">{result.stderr}</pre> : null}
+                              {result.stdout ? <ProjectGitTaskOutput value={result.stdout} /> : null}
+                              {result.stderr ? <ProjectGitTaskOutput value={result.stderr} errorOutput={!result.ok} /> : null}
                             </div>
                           ))}
                         </div>
@@ -17946,6 +18110,8 @@ function ProjectBranchTagSettings({ project, repositories, onChanged }: { projec
   const [loadingBranchTags, setLoadingBranchTags] = useState(false)
   const [savingBranchTag, setSavingBranchTag] = useState(false)
   const [testBranchName, setTestBranchName] = useState('develop')
+  const [testRemoteName, setTestRemoteName] = useState('origin')
+  const [productionRemoteName, setProductionRemoteName] = useState('origin')
   const [loadingCommitStatusConfig, setLoadingCommitStatusConfig] = useState(false)
   const [savingCommitStatusConfig, setSavingCommitStatusConfig] = useState(false)
   const [branchTagForm] = Form.useForm<BranchTagForm>()
@@ -17986,6 +18152,8 @@ function ProjectBranchTagSettings({ project, repositories, onChanged }: { projec
         const config = await window.forgeDesk.getProjectCommitStatusConfig(project.id)
         if (!cancelled) {
           setTestBranchName(config.testBranchName)
+          setTestRemoteName(config.testRemoteName)
+          setProductionRemoteName(config.productionRemoteName)
         }
       } catch (error) {
         if (!cancelled) {
@@ -18010,9 +18178,16 @@ function ProjectBranchTagSettings({ project, repositories, onChanged }: { projec
     setSavingCommitStatusConfig(true)
 
     try {
-      const config = await window.forgeDesk.saveProjectCommitStatusConfig({ projectId: project.id, testBranchName })
+      const config = await window.forgeDesk.saveProjectCommitStatusConfig({
+        projectId: project.id,
+        testBranchName,
+        testRemoteName,
+        productionRemoteName
+      })
       setTestBranchName(config.testBranchName)
-      message.success('测试分支已保存，提交状态已刷新')
+      setTestRemoteName(config.testRemoteName)
+      setProductionRemoteName(config.productionRemoteName)
+      message.success('生命周期远端配置已保存，提交状态已刷新')
       onChanged()
     } catch (error) {
       message.error(getErrorMessage(error))
@@ -18128,8 +18303,18 @@ function ProjectBranchTagSettings({ project, repositories, onChanged }: { projec
     }
   ]
 
-  const matchingRepositories = repositories.filter((repository) =>
-    repository.branches.includes(testBranchName) || repository.remoteBranches.some((branch) => branch.split('/').slice(1).join('/') === testBranchName)
+  const remoteNames = Array.from(new Set([
+    'origin',
+    testRemoteName,
+    productionRemoteName,
+    ...repositories.flatMap((repository) => repository.remotes.map((remote) => remote.name))
+  ].filter(Boolean))).sort()
+  const remoteOptions = remoteNames.map((remoteName) => ({ label: remoteName, value: remoteName }))
+  const matchingTestRepositories = repositories.filter((repository) =>
+    repository.remoteBranches.includes(`${testRemoteName}/${testBranchName}`)
+  )
+  const matchingProductionRepositories = repositories.filter((repository) =>
+    repository.remoteBranches.includes(`${productionRemoteName}/main`)
   )
 
   return (
@@ -18138,10 +18323,18 @@ function ProjectBranchTagSettings({ project, repositories, onChanged }: { projec
         <div>
           <Typography.Text strong>提交生命周期</Typography.Text>
           <Typography.Paragraph type="secondary" style={{ margin: '4px 0 0' }}>
-            合入 <Typography.Text code>main</Typography.Text> 自动标记为已上线；合入测试分支后可标记测试通过或不通过。
+            仅以配置的远端追踪引用判断状态；本地 <Typography.Text code>main</Typography.Text> 或测试分支不会触发上线或测试状态。
           </Typography.Paragraph>
         </div>
         <Space wrap>
+          <Select
+            aria-label="测试远端"
+            value={testRemoteName}
+            disabled={loadingCommitStatusConfig}
+            options={remoteOptions}
+            onChange={setTestRemoteName}
+            style={{ width: 140 }}
+          />
           <Input
             aria-label="测试分支"
             value={testBranchName}
@@ -18150,16 +18343,34 @@ function ProjectBranchTagSettings({ project, repositories, onChanged }: { projec
             onChange={(event) => setTestBranchName(event.target.value)}
             style={{ width: 180 }}
           />
+          <Select
+            aria-label="线上远端"
+            value={productionRemoteName}
+            disabled={loadingCommitStatusConfig}
+            options={remoteOptions}
+            onChange={setProductionRemoteName}
+            style={{ width: 140 }}
+          />
+          <Typography.Text code>main</Typography.Text>
           <Button type="primary" loading={savingCommitStatusConfig || loadingCommitStatusConfig} onClick={() => void saveCommitStatusConfig()}>
-            保存测试分支
+            保存生命周期配置
           </Button>
         </Space>
-        <Typography.Text type={matchingRepositories.length ? 'secondary' : 'warning'}>
-          {matchingRepositories.length ? `当前 ${matchingRepositories.length} 个仓库存在 ${testBranchName} 引用。` : `当前项目没有找到 ${testBranchName} 引用；提交会保持等待提测。`}
-        </Typography.Text>
+        <Space direction="vertical" size={2}>
+          <Typography.Text type={matchingTestRepositories.length ? 'secondary' : 'warning'}>
+            {matchingTestRepositories.length
+              ? `测试引用 ${testRemoteName}/${testBranchName} 已存在于 ${matchingTestRepositories.length} 个仓库。`
+              : `当前项目没有找到测试远端引用 ${testRemoteName}/${testBranchName}；提交会保持等待提测。`}
+          </Typography.Text>
+          <Typography.Text type={matchingProductionRepositories.length ? 'secondary' : 'warning'}>
+            {matchingProductionRepositories.length
+              ? `线上引用 ${productionRemoteName}/main 已存在于 ${matchingProductionRepositories.length} 个仓库。`
+              : `当前项目没有找到线上远端引用 ${productionRemoteName}/main；提交不会标记为已上线。`}
+          </Typography.Text>
+        </Space>
       </div>
       <div className="branch-tag-settings-toolbar">
-        <Typography.Text type="secondary">填写短分支名即可匹配本地和远端同名分支。</Typography.Text>
+        <Typography.Text type="secondary">填写短分支名即可设置标签规则，不影响提交生命周期的远端判断。</Typography.Text>
         <Button type="primary" icon={<PlusOutlined />} onClick={() => openBranchTagModal()}>
           新增规则
         </Button>
@@ -18464,6 +18675,7 @@ function RepositoryBranchControl({
         )}
         <Select
           showSearch
+          aria-label="切换 Git 分支"
           className="repository-branch-select"
           value={selectedBranchValue}
           placeholder={repository.isDetached ? 'Detached HEAD' : '选择分支'}
@@ -18478,7 +18690,7 @@ function RepositoryBranchControl({
         />
         {onSwitchBranch && (
           <Tooltip title="创建分支">
-            <Button icon={<PlusOutlined />} loading={switching} onClick={() => setCreateBranchOpen(true)} />
+            <Button icon={<PlusOutlined />} aria-label="创建分支" disabled={!repository.available} loading={switching} onClick={() => setCreateBranchOpen(true)} />
           </Tooltip>
         )}
       </Space.Compact>
@@ -18546,7 +18758,7 @@ function ProjectSubprojectSummary({
           const state = getRepositoryStateMeta(repository)
           const selected = selectedRepositoryId === repository.id
           const canCommitRepository = repository.available && repository.hasChanges
-          const canPushRepository = repository.available
+          const canPushRepository = repository.available && repository.remotes.length > 0
           const canFetchRepository = repository.available
           const canMergeRepository = repository.available
           const statusTags = [
@@ -18673,12 +18885,13 @@ function RepositorySummaryStrip({
   onCommitRepository,
   onPushRepository,
   onFetchRepository,
-  onMergeRepository
+  onMergeRepository,
+  compact = false
 }: {
   activeRepository: Repository
   repositories: Repository[]
   selectedRepositoryId?: string
-  commitCount: number
+  commitCount: number | null
   switchingRepositoryId?: string | null
   fetchingRepositoryId?: string | null
   onRepositoryChange?: (repositoryId: string) => void
@@ -18687,9 +18900,10 @@ function RepositorySummaryStrip({
   onPushRepository?: (repository: Repository) => void
   onFetchRepository?: (repository: Repository) => void | Promise<void>
   onMergeRepository?: (repository: Repository) => void
+  compact?: boolean
 }): JSX.Element {
-  const fields = createRepositorySummaryFields(activeRepository, commitCount)
-  const hasSubprojects = getNestedProjectRepositories(repositories).length > 0
+  const fields = createRepositorySummaryFields(activeRepository, commitCount ?? 0)
+  const hasSubprojects = !compact && getNestedProjectRepositories(repositories).length > 0
 
   return (
     <div className="repository-summary-strip">
@@ -18723,13 +18937,13 @@ function RepositorySummaryStrip({
               />
             ) : (
               <Typography.Text strong={field.strong} ellipsis={{ tooltip: field.value }}>
-                {field.label === '提交总数' ? formatNumber(Number(field.value)) : field.value}
+                {field.label === '提交总数' ? commitCount === null ? '未读取' : formatNumber(Number(field.value)) : field.value}
               </Typography.Text>
             )}
           </div>
         ))}
       </div>
-      <ProjectSubprojectSummary
+      {!compact ? <ProjectSubprojectSummary
         repositories={repositories}
         selectedRepositoryId={selectedRepositoryId}
         switchingRepositoryId={switchingRepositoryId}
@@ -18740,7 +18954,7 @@ function RepositorySummaryStrip({
         onPushRepository={onPushRepository}
         onFetchRepository={onFetchRepository}
         onMergeRepository={onMergeRepository}
-      />
+      /> : null}
     </div>
   )
 }
@@ -18755,6 +18969,8 @@ function RepositoryLogTree({
   emptyDescription = '请选择仓库',
   branchTagRefreshToken = 0,
   tagSyncOpenRequest = 0,
+  autoRefreshEnabled = false,
+  compact = false,
   onCommitCountChange,
   onRepositoryChange
 }: {
@@ -18767,11 +18983,15 @@ function RepositoryLogTree({
   emptyDescription?: string
   branchTagRefreshToken?: number
   tagSyncOpenRequest?: number
+  autoRefreshEnabled?: boolean
+  compact?: boolean
   onCommitCountChange?: (repositoryId: string, commitCount: number) => void
   onRepositoryChange?: (repositoryId: string) => void
 }): JSX.Element {
-  const { setProjectSummary, updateRepository } = useForgeDeskStore()
-  const [gitLogRefreshPreferences] = useGitLogRefreshPreferences()
+  const { setProjectSummary, updateRepository } = useForgeDeskStore(useShallow(state => ({ setProjectSummary: state.setProjectSummary, updateRepository: state.updateRepository })))
+  const workspaceVisible = useWorkspaceVisible()
+  const [gitLogRefreshPreferences, setGitLogRefreshPreferences] = useGitLogRefreshPreferences()
+  const previousMaxLoadedCommitsRef = useRef(gitLogRefreshPreferences.maxLoadedCommits)
   const [detailRepository, setDetailRepository] = useState<Repository | null>(repository)
   const [commits, setCommits] = useState<GitCommit[]>([])
   const [workspaceStatus, setWorkspaceStatus] = useState<GitWorkspaceStatus | null>(null)
@@ -18793,18 +19013,26 @@ function RepositoryLogTree({
   const [syncingRepositoryId, setSyncingRepositoryId] = useState<string | null>(null)
   const [gitError, setGitError] = useState<GitErrorGuidance | null>(null)
   const [branchDrawerOpen, setBranchDrawerOpen] = useState(false)
+  const [branchSearchQuery, setBranchSearchQuery] = useState('')
+  const [locatingBranchName, setLocatingBranchName] = useState('')
+  const [locatedCommitHash, setLocatedCommitHash] = useState('')
+  const [relationHash, setRelationHash] = useState('')
+  const [hoveredGraphHash, setHoveredGraphHash] = useState('')
+  const dismissGraphRelations = useCallback(() => setRelationHash(''), [])
   const [branchTags, setBranchTags] = useState<ProjectBranchTag[]>([])
   const [tagSyncSnapshot, setTagSyncSnapshot] = useState<RepositoryTagSyncSnapshot | null>(null)
   const [tagSyncDrawerOpen, setTagSyncDrawerOpen] = useState(false)
   const [tagSyncLoading, setTagSyncLoading] = useState(false)
   const [pushingTagKey, setPushingTagKey] = useState('')
   const [pushingMissingTags, setPushingMissingTags] = useState(false)
+  const graphBrowserRef = useRef<HTMLDivElement | null>(null)
   const commitLoadPreviousRef = useRef<HTMLDivElement | null>(null)
   const commitLoadMoreRef = useRef<HTMLDivElement | null>(null)
   const repositoryRefreshInFlightRef = useRef(false)
+  const loadedRepositoryKey = useRef('')
   const commitWindowRequestRef = useRef(0)
   const commitWindowLoadingRef = useRef(false)
-  const maxLoadedCommitsRef = useRef(gitLogRefreshPreferences.maxLoadedCommits)
+  const commitBoundaryArmedRef = useRef({ newer: true, older: true })
   const activeProjectId = (detailRepository ?? repository)?.projectId ?? ''
   const activeRepositoryForLog = detailRepository ?? repository
   const remoteNames = useMemo(() => activeRepositoryForLog?.remotes.map((remote) => remote.name).filter(Boolean) ?? [], [activeRepositoryForLog?.remotes])
@@ -18863,7 +19091,23 @@ function RepositoryLogTree({
   const graphRows = useMemo(() => createGraphRows(graphCommits), [graphCommits])
   const coloredGraphRows = useMemo(() => applyBranchColorsToGraphRows(graphRows, branchTags, activeBranchName, remoteNames), [activeBranchName, branchTags, graphRows, remoteNames])
   const visibleGraphRows = coloredGraphRows
-  const graphColumnWidth = useMemo(() => getGitGraphColumnWidth(visibleGraphRows), [visibleGraphRows])
+  const graphContext = JSON.stringify([repository?.id, commitBranch, commitAuthor, commitRange.startDate, commitRange.endDate])
+  const graphView = useGitGraphLayout(visibleGraphRows, graphContext, repository?.id ?? '')
+  const graphLayout = graphView.layout
+  const graphColumnWidth = graphLayout.columnWidth
+  const graphMinimumTableWidth = graphColumnWidth + 360 + (graphView.focused ? 0 : compact ? 486 : 604)
+  const graphHighlightHash = hoveredGraphHash || relationHash
+  const highlightedCommit = visibleGraphRows.find(commit => commit.hash === graphHighlightHash)
+  const relatedHashes = new Set([graphHighlightHash, ...(highlightedCommit?.parentHashes ?? [])])
+  const clearGraphFilters = () => {
+    const range = { startDate: '', endDate: '' }
+    setRelationHash(''); setCommitAuthor(''); setCommitBranch(''); setCommitRange(range); setLocatedCommitHash('')
+    void refreshCommits(range, '')
+  }
+  const locateVisibleParent = (hash: string) => {
+    setRelationHash(''); setLocatedCommitHash(hash)
+  }
+  useEffect(() => { setRelationHash(''); setHoveredGraphHash('') }, [graphContext])
   const hasNewerCommits = commitWindowStart > 0
   const isEmptyRepositoryHistory = activeRepositoryForLog?.latestCommit.trim() === 'No commits yet' && commits.length === 0 && (workspaceStatus?.files.length ?? 0) === 0
   const authorOptions = useMemo(
@@ -18877,6 +19121,7 @@ function RepositoryLogTree({
   function cancelPendingCommitWindow(): void {
     commitWindowRequestRef.current += 1
     commitWindowLoadingRef.current = false
+    commitBoundaryArmedRef.current = { newer: true, older: true }
     setLoadingMoreCommits(false)
   }
 
@@ -18884,6 +19129,7 @@ function RepositoryLogTree({
     let cancelled = false
 
     async function loadBranchTags(): Promise<void> {
+      if (!workspaceVisible) return
       if (!activeProjectId || !window.forgeDesk) {
         setBranchTags([])
         return
@@ -18908,9 +19154,11 @@ function RepositoryLogTree({
     return () => {
       cancelled = true
     }
-  }, [activeProjectId, branchTagRefreshToken])
+  }, [activeProjectId, branchTagRefreshToken, workspaceVisible])
 
   useEffect(() => {
+    const key = JSON.stringify([branchTagRefreshToken, refreshToken, repository?.id, repository?.latestCommit, repository?.remoteBranchCount, repository?.remoteCount])
+    if (!workspaceVisible || loadedRepositoryKey.current === key) return
     let cancelled = false
 
     async function loadRepositoryDetail(): Promise<void> {
@@ -18924,6 +19172,7 @@ function RepositoryLogTree({
 
       setDetailRepository(repository)
       cancelPendingCommitWindow()
+      setLocatedCommitHash('')
       setLoadingDetail(true)
       setCommitBranch('')
       setCommitAuthor('')
@@ -18940,7 +19189,10 @@ function RepositoryLogTree({
 
       try {
         if (window.forgeDesk) {
-          const detail = await window.forgeDesk.getRepositoryDetail(repository.id)
+          // The workspace status and commit graph below are refreshed live.
+          // Use the cached repository metadata for the first paint so opening
+          // a project does not also rescan every branch and remote.
+          const detail = await window.forgeDesk.getRepositoryDetail(repository.id, false)
 
           if (!detail.available) {
             updateRepository(detail)
@@ -18952,10 +19204,9 @@ function RepositoryLogTree({
             return
           }
 
-          const [nextCommits, nextWorkspaceStatus, nextTagSyncSnapshot] = await Promise.all([
-            window.forgeDesk.getRepositoryCommitGraph(detail.id, { limit: gitLogRefreshPreferences.maxLoadedCommits }),
-            window.forgeDesk.getRepositoryWorkspaceStatus(detail.id),
-            window.forgeDesk.getRepositoryTagSyncStatus(detail.id).catch(() => null)
+          const [nextCommits, nextWorkspaceStatus] = await Promise.all([
+            window.forgeDesk.getRepositoryCommitGraph(detail.id, { limit: gitLogRefreshPreferences.maxLoadedCommits + 1 }),
+            window.forgeDesk.getRepositoryWorkspaceStatus(detail.id)
           ])
 
           if (cancelled) {
@@ -18964,13 +19215,20 @@ function RepositoryLogTree({
 
           updateRepository(detail)
           setDetailRepository(detail)
-          setCommits(nextCommits)
+          setCommits(nextCommits.slice(0, gitLogRefreshPreferences.maxLoadedCommits))
           setCommitWindowStart(0)
-          setHasOlderCommits(nextCommits.length === gitLogRefreshPreferences.maxLoadedCommits)
+          setHasOlderCommits(nextCommits.length > gitLogRefreshPreferences.maxLoadedCommits)
           setWorkspaceStatus(nextWorkspaceStatus)
-          setTagSyncSnapshot(nextTagSyncSnapshot)
-          onCommitCountChange?.(detail.id, nextCommits.length)
+          onCommitCountChange?.(detail.id, Math.min(nextCommits.length, gitLogRefreshPreferences.maxLoadedCommits))
           setGitError(null)
+
+          // Tag synchronization is auxiliary information and should not hold
+          // the first project view in a loading state.
+          window.forgeDesk.getRepositoryTagSyncStatus(detail.id).then((nextTagSyncSnapshot) => {
+            if (!cancelled) {
+              setTagSyncSnapshot(nextTagSyncSnapshot)
+            }
+          }).catch(() => undefined)
         }
       } catch (error) {
         if (!cancelled) {
@@ -18983,12 +19241,12 @@ function RepositoryLogTree({
       }
     }
 
-    loadRepositoryDetail()
+    void loadRepositoryDetail().then(() => { if (!cancelled) loadedRepositoryKey.current = key })
 
     return () => {
       cancelled = true
     }
-  }, [repository?.id, repository?.latestCommit, repository?.remoteCount, repository?.remoteBranchCount, refreshToken, branchTagRefreshToken])
+  }, [branchTagRefreshToken, refreshToken, repository?.id, repository?.latestCommit, repository?.remoteBranchCount, repository?.remoteCount, workspaceVisible])
 
   async function refreshRepositorySnapshot({
     targetRepository = detailRepository,
@@ -19012,6 +19270,7 @@ function RepositoryLogTree({
     repositoryRefreshInFlightRef.current = true
     cancelPendingCommitWindow()
     setLoadingDetail(true)
+    setLocatedCommitHash('')
     setSelectedCommit(null)
     setCommitFiles([])
     setSelectedFile(null)
@@ -19037,7 +19296,7 @@ function RepositoryLogTree({
           ...nextRange,
           branchName: nextBranch || undefined,
           offset: windowOffset,
-          limit: gitLogRefreshPreferences.maxLoadedCommits
+          limit: gitLogRefreshPreferences.maxLoadedCommits + 1
         }),
         window.forgeDesk.getRepositoryWorkspaceStatus(detail.id),
         window.forgeDesk.getRepositoryTagSyncStatus(detail.id).catch(() => null)
@@ -19045,12 +19304,12 @@ function RepositoryLogTree({
 
       updateRepository(detail)
       setDetailRepository(detail)
-      setCommits(nextCommits)
+      setCommits(nextCommits.slice(0, gitLogRefreshPreferences.maxLoadedCommits))
       setCommitWindowStart(windowOffset)
-      setHasOlderCommits(nextCommits.length === gitLogRefreshPreferences.maxLoadedCommits)
+      setHasOlderCommits(nextCommits.length > gitLogRefreshPreferences.maxLoadedCommits)
       setWorkspaceStatus(nextWorkspaceStatus)
       setTagSyncSnapshot(nextTagSyncSnapshot)
-      onCommitCountChange?.(detail.id, nextCommits.length)
+      onCommitCountChange?.(detail.id, Math.min(nextCommits.length, gitLogRefreshPreferences.maxLoadedCommits))
       setGitError(null)
 
       if (showSuccess) {
@@ -19064,12 +19323,29 @@ function RepositoryLogTree({
     }
   }
 
+  useEffect(() => {
+    const nextMaxLoadedCommits = gitLogRefreshPreferences.maxLoadedCommits
+    const previousMaxLoadedCommits = previousMaxLoadedCommitsRef.current
+    previousMaxLoadedCommitsRef.current = nextMaxLoadedCommits
+
+    if (!workspaceVisible || previousMaxLoadedCommits === nextMaxLoadedCommits || !detailRepository?.available) {
+      return
+    }
+
+    void refreshRepositorySnapshot({
+      targetRepository: detailRepository,
+      windowOffset: 0,
+      context: '调整 Log 树加载数量'
+    })
+  }, [detailRepository?.available, detailRepository?.id, gitLogRefreshPreferences.maxLoadedCommits])
+
   async function refreshCommits(nextRange = commitRange, nextBranch = commitBranch, targetRepository = detailRepository): Promise<void> {
     if (!targetRepository || !targetRepository.available || !window.forgeDesk) {
       return
     }
 
     setLoadingDetail(true)
+    setLocatedCommitHash('')
     cancelPendingCommitWindow()
     setSelectedCommit(null)
     setCommitFiles([])
@@ -19084,16 +19360,16 @@ function RepositoryLogTree({
         window.forgeDesk.getRepositoryCommitGraph(targetRepository.id, {
           ...nextRange,
           branchName: nextBranch || undefined,
-          limit: gitLogRefreshPreferences.maxLoadedCommits
+          limit: gitLogRefreshPreferences.maxLoadedCommits + 1
         }),
         window.forgeDesk.getRepositoryWorkspaceStatus(targetRepository.id)
       ])
 
-      setCommits(nextCommits)
+      setCommits(nextCommits.slice(0, gitLogRefreshPreferences.maxLoadedCommits))
       setCommitWindowStart(0)
-      setHasOlderCommits(nextCommits.length === gitLogRefreshPreferences.maxLoadedCommits)
+      setHasOlderCommits(nextCommits.length > gitLogRefreshPreferences.maxLoadedCommits)
       setWorkspaceStatus(nextWorkspaceStatus)
-      onCommitCountChange?.(targetRepository.id, nextCommits.length)
+      onCommitCountChange?.(targetRepository.id, Math.min(nextCommits.length, gitLogRefreshPreferences.maxLoadedCommits))
       setGitError(null)
     } catch (error) {
       setGitError(createGitErrorGuidance(error, '读取提交图谱'))
@@ -19102,20 +19378,13 @@ function RepositoryLogTree({
     }
   }
 
-  useEffect(() => {
-    if (maxLoadedCommitsRef.current === gitLogRefreshPreferences.maxLoadedCommits) {
-      return
-    }
-
-    maxLoadedCommitsRef.current = gitLogRefreshPreferences.maxLoadedCommits
-    void refreshRepositorySnapshot({ context: '更新 Log 树加载上限' })
-  }, [gitLogRefreshPreferences.maxLoadedCommits])
-
   function captureCommitScrollAnchor(): { id: string; top: number } | null {
-    const rows = Array.from(document.querySelectorAll<HTMLElement>('.source-tree-table .ant-table-row[data-row-key]'))
+    const container = graphBrowserRef.current?.closest('.workspace-content')
+    const bounds = container?.getBoundingClientRect()
+    const rows = Array.from(graphBrowserRef.current?.querySelectorAll<HTMLElement>('.source-tree-table .ant-table-row[data-row-key]') ?? [])
     const row = rows.find((item) => {
       const rect = item.getBoundingClientRect()
-      return rect.bottom >= 0 && rect.top <= window.innerHeight
+      return rect.bottom >= (bounds?.top ?? 0) && rect.top <= (bounds?.bottom ?? window.innerHeight)
     })
 
     return row?.dataset.rowKey ? { id: row.dataset.rowKey, top: row.getBoundingClientRect().top } : null
@@ -19127,10 +19396,13 @@ function RepositoryLogTree({
     }
 
     window.requestAnimationFrame(() => {
-      const row = Array.from(document.querySelectorAll<HTMLElement>('.source-tree-table .ant-table-row[data-row-key]')).find((item) => item.dataset.rowKey === anchor.id)
+      const row = Array.from(graphBrowserRef.current?.querySelectorAll<HTMLElement>('.source-tree-table .ant-table-row[data-row-key]') ?? []).find((item) => item.dataset.rowKey === anchor.id)
 
       if (row) {
-        window.scrollBy({ top: row.getBoundingClientRect().top - anchor.top })
+        const delta = row.getBoundingClientRect().top - anchor.top
+        const container = graphBrowserRef.current?.closest('.workspace-content')
+        if (container) container.scrollTop += delta
+        else window.scrollBy({ top: delta })
       }
     })
   }
@@ -19149,7 +19421,7 @@ function RepositoryLogTree({
 
     const currentCommits = commits
     const maxLoadedCommits = gitLogRefreshPreferences.maxLoadedCommits
-    const pageSize = Math.min(gitLogScrollLoadBatchSize, maxLoadedCommits)
+    const pageSize = maxLoadedCommits
     const pageSizeForRequest = direction === 'newer' ? Math.min(pageSize, commitWindowStart) : pageSize
 
     if (pageSizeForRequest === 0) {
@@ -19169,16 +19441,17 @@ function RepositoryLogTree({
         ...commitRange,
         branchName: commitBranch || undefined,
         offset: requestOffset,
-        limit: pageSizeForRequest
+        limit: pageSizeForRequest + 1
       })
 
       if (requestId !== commitWindowRequestRef.current) {
         return
       }
 
+      const hasMoreInDirection = page.length > pageSizeForRequest
       const nextWindow = mergeGitLogCommitWindow({
         current: currentCommits,
-        page,
+        page: page.slice(0, pageSizeForRequest),
         windowStart: commitWindowStart,
         maxLoadedCommits,
         direction
@@ -19188,7 +19461,7 @@ function RepositoryLogTree({
 
       setCommits(nextCommits)
       setCommitWindowStart(nextWindowStart)
-      setHasOlderCommits(direction === 'older' ? page.length === pageSizeForRequest : hasOlderCommits)
+      setHasOlderCommits(direction === 'older' ? hasMoreInDirection : hasOlderCommits)
 
       if (selectedCommit && !nextCommits.some((commit) => commit.hash === selectedCommit.hash)) {
         setSelectedCommit(null)
@@ -19213,34 +19486,42 @@ function RepositoryLogTree({
   }
 
   useEffect(() => {
-    if (view !== 'log' || typeof IntersectionObserver === 'undefined') {
+    if (!workspaceVisible || view !== 'log' || typeof IntersectionObserver === 'undefined') {
       return
     }
 
     const observers: IntersectionObserver[] = []
-    const observe = (node: HTMLDivElement | null, onIntersect: () => void): void => {
+    const observe = (node: HTMLDivElement | null, direction: 'newer' | 'older', onIntersect: () => void): void => {
       if (!node) {
         return
       }
 
       const observer = new IntersectionObserver((entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        const isIntersecting = entries.some((entry) => entry.isIntersecting)
+
+        if (!isIntersecting) {
+          commitBoundaryArmedRef.current[direction] = true
+          return
+        }
+
+        if (commitBoundaryArmedRef.current[direction]) {
+          commitBoundaryArmedRef.current[direction] = false
           onIntersect()
         }
-      }, { rootMargin: '280px 0px' })
+      }, { rootMargin: `${gitLogScrollPrefetchCommitCount * 46}px 0px` })
       observer.observe(node)
       observers.push(observer)
     }
 
     if (hasNewerCommits) {
-      observe(commitLoadPreviousRef.current, () => void shiftCommitWindow('newer'))
+      observe(commitLoadPreviousRef.current, 'newer', () => void shiftCommitWindow('newer'))
     }
     if (hasOlderCommits) {
-      observe(commitLoadMoreRef.current, () => void shiftCommitWindow('older'))
+      observe(commitLoadMoreRef.current, 'older', () => void shiftCommitWindow('older'))
     }
 
     return () => observers.forEach((observer) => observer.disconnect())
-  }, [commitWindowStart, commits, hasNewerCommits, hasOlderCommits, loadingMoreCommits, view])
+  }, [commitWindowStart, commits, hasNewerCommits, hasOlderCommits, loadingMoreCommits, view, workspaceVisible])
 
   async function refreshTagSyncStatus(targetRepository = detailRepository, showError = true): Promise<void> {
     if (!targetRepository || !window.forgeDesk) return
@@ -19321,7 +19602,7 @@ function RepositoryLogTree({
   }
 
   useEffect(() => {
-    if (!gitLogRefreshPreferences.autoRefreshEnabled || !activeRepositoryForLog || !window.forgeDesk) {
+    if (!workspaceVisible || !autoRefreshEnabled || !activeRepositoryForLog || !window.forgeDesk) {
       return
     }
 
@@ -19342,16 +19623,131 @@ function RepositoryLogTree({
     commitRange.endDate,
     commitRange.startDate,
     commitWindowStart,
-    gitLogRefreshPreferences.autoRefreshEnabled,
     gitLogRefreshPreferences.intervalSeconds,
-    loadingDetail
+    loadingDetail,
+    autoRefreshEnabled,
+    workspaceVisible
   ])
 
   function selectBranchFilter(nextBranch: string): void {
+    setLocatedCommitHash('')
     setCommitBranch(nextBranch)
     setBranchDrawerOpen(false)
     refreshCommits(commitRange, nextBranch)
   }
+
+  async function locateBranchInLog(branchName: string): Promise<void> {
+    if (!detailRepository?.available || !window.forgeDesk || locatingBranchName) {
+      return
+    }
+
+    const repositoryId = detailRepository.id
+    const pageSize = gitLogRefreshPreferences.maxLoadedCommits
+    const emptyRange = { startDate: '', endDate: '' }
+    setLocatingBranchName(branchName)
+    setBranchDrawerOpen(false)
+    setLocatedCommitHash('')
+    setCommitBranch('')
+    setCommitAuthor('')
+    setCommitRange(emptyRange)
+    setSelectedCommit(null)
+    setCommitFiles([])
+    setSelectedFile(null)
+    setCommitDiff(null)
+    setDiffModalOpen(false)
+    setLoadingDetail(true)
+
+    try {
+      const tipCommits = await window.forgeDesk.getRepositoryCommitGraph(repositoryId, {
+        branchName,
+        limit: 1
+      })
+      const targetHash = tipCommits[0]?.hash?.trim()
+
+      if (!targetHash) {
+        throw new Error(`分支「${branchName}」没有可定位的提交`)
+      }
+
+      let offset = 0
+      let foundPage: GitCommit[] | null = null
+      let foundOffset = 0
+      let hasOlder = false
+
+      while (true) {
+        const page = await window.forgeDesk.getRepositoryCommitGraph(repositoryId, {
+          ...emptyRange,
+          offset,
+          limit: pageSize + 1
+        })
+        const visiblePage = page.slice(0, pageSize)
+        const targetIndex = findCommitIndexByHash(visiblePage, targetHash)
+
+        if (targetIndex >= 0) {
+          foundPage = visiblePage
+          foundOffset = offset
+          hasOlder = page.length > pageSize
+          break
+        }
+
+        if (page.length <= pageSize) {
+          break
+        }
+
+        offset += pageSize
+      }
+
+      if (!foundPage) {
+        throw new Error(`未在 Log 树中找到分支「${branchName}」的提交位置`)
+      }
+
+      const nextWorkspaceStatus = await window.forgeDesk.getRepositoryWorkspaceStatus(repositoryId)
+      setCommits(foundPage)
+      setCommitWindowStart(foundOffset)
+      setHasOlderCommits(hasOlder)
+      setWorkspaceStatus(nextWorkspaceStatus)
+      setLocatedCommitHash(targetHash)
+      onCommitCountChange?.(repositoryId, foundPage.length)
+      setGitError(null)
+      message.success(`已定位到分支「${branchName}」的最新提交`)
+    } catch (error) {
+      setGitError(createGitErrorGuidance(error, `定位分支「${branchName}」`))
+    } finally {
+      setLocatingBranchName('')
+      setLoadingDetail(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!locatedCommitHash) return
+
+    let cancelled = false
+    let attempts = 0
+    let timer: number | undefined
+
+    const scrollToLocatedCommit = (): void => {
+      if (cancelled) return
+      const row = document.querySelector<HTMLElement>('.branch-locator-highlight')
+
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        timer = window.setTimeout(() => {
+          if (!cancelled) setLocatedCommitHash('')
+        }, 2600)
+        return
+      }
+
+      attempts += 1
+      if (attempts < 12) {
+        timer = window.setTimeout(scrollToLocatedCommit, 50)
+      }
+    }
+
+    timer = window.setTimeout(scrollToLocatedCommit, 0)
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [locatedCommitHash])
 
   async function syncRemote(targetRepository: Repository): Promise<void> {
     if (!window.forgeDesk) {
@@ -19471,6 +19867,8 @@ function RepositoryLogTree({
     currentBranch: activeRepository.currentBranch,
     activeBranch: commitBranch
   })
+  const filteredBranchGroups = filterBranchGroups(branchGroups, branchSearchQuery)
+  const matchingBranchCount = countBranchGroupItems(filteredBranchGroups)
   const tagSyncColumns: ColumnsType<RepositoryTagSyncTag> = [
     {
       title: 'Tag',
@@ -19540,56 +19938,88 @@ function RepositoryLogTree({
       ) : view === 'alignment' ? (
         <RemoteAlignmentPanel alignment={activeRepository.remoteAlignment} currentBranch={activeRepository.currentBranch} />
       ) : (
-        <div className="git-browser">
-          <div className="panel-title source-tree-toolbar">
-            <Space size={8} wrap>
-              <Typography.Title level={4}>提交图谱</Typography.Title>
-              <Tag color={commitBranch ? 'blue' : 'default'}>{commitBranch || '全部引用'}</Tag>
-              {gitLogRefreshPreferences.autoRefreshEnabled && <Tag color="processing">{gitLogRefreshPreferences.intervalSeconds}s 自动</Tag>}
-            </Space>
-            <Space wrap>
-              <Tooltip title="重新读取本地仓库详情、提交图谱和工作区状态">
-                <Button icon={<ReloadOutlined />} loading={loadingDetail} onClick={() => refreshRepositorySnapshot({ targetRepository: activeRepository, showSuccess: true })}>
-                  刷新
-                </Button>
-              </Tooltip>
-              <Button icon={<BranchesOutlined />} onClick={() => setBranchDrawerOpen(true)}>
-                分支
-              </Button>
-              <Button icon={<TagOutlined />} loading={tagSyncLoading} onClick={openTagSync}>
-                Tag 同步
-              </Button>
-              {commitBranch && <Button onClick={() => selectBranchFilter('')}>全部引用</Button>}
-              <Select
-                allowClear
-                placeholder="全部作者"
-                value={commitAuthor}
-                className="git-filter"
-                options={authorOptions.map((author) => ({ label: author, value: author }))}
-                onChange={(value) => setCommitAuthor(value ?? '')}
-              />
-              <Input
-                type="date"
-                value={commitRange.startDate}
-                onChange={(event) => {
-                  const nextRange = { ...commitRange, startDate: event.target.value }
-                  setCommitRange(nextRange)
-                  refreshCommits(nextRange)
-                }}
-              />
-              <Input
-                type="date"
-                value={commitRange.endDate}
-                onChange={(event) => {
-                  const nextRange = { ...commitRange, endDate: event.target.value }
-                  setCommitRange(nextRange)
-                  refreshCommits(nextRange)
-                }}
-              />
-            </Space>
+        <div ref={graphBrowserRef} className={`git-browser${compact ? ' is-compact' : ''}`}>
+          <div className="source-tree-toolbar">
+            <div className="source-tree-toolbar-heading">
+              {!compact ? <Typography.Title level={4}>提交图谱</Typography.Title> : null}
+              <Space size={8} wrap>
+                <Tag color={commitBranch ? 'blue' : 'default'}>{commitBranch || '全部引用'}</Tag>
+                {gitLogRefreshPreferences.autoRefreshEnabled && <Tag color="processing">{gitLogRefreshPreferences.intervalSeconds}s 自动</Tag>}
+              </Space>
+            </div>
+            <div className="source-tree-toolbar-groups">
+              <div className="source-tree-control-group">
+                <Typography.Text type="secondary" className="source-tree-control-label">操作</Typography.Text>
+                <Space wrap size={8}>
+                  <Tooltip title="重新读取本地仓库详情、提交图谱和工作区状态">
+                    <Button icon={<ReloadOutlined />} loading={loadingDetail} onClick={() => refreshRepositorySnapshot({ targetRepository: activeRepository, showSuccess: true })}>
+                      刷新
+                    </Button>
+                  </Tooltip>
+                  <Button aria-pressed={graphView.focused} onClick={() => { dismissGraphRelations(); graphView.setFocused(!graphView.focused) }}>{graphView.focused ? '退出图谱专注' : '图谱专注'}</Button>
+                  <Button onClick={() => graphView.saveWidth(null)}>自动列宽</Button>
+                  <Button icon={<BranchesOutlined />} onClick={() => { setBranchSearchQuery(''); setBranchDrawerOpen(true) }}>
+                    分支
+                  </Button>
+                  <Button icon={<TagOutlined />} loading={tagSyncLoading} onClick={openTagSync}>
+                    Tag 同步
+                  </Button>
+                  <Select
+                    size="small"
+                    aria-label="单次加载 Commit 数量"
+                    value={gitLogRefreshPreferences.maxLoadedCommits}
+                    options={gitLogMaxLoadedCommitOptions.map((value) => ({ label: `加载 ${value} 条`, value }))}
+                    onChange={(value) => setGitLogRefreshPreferences({ ...gitLogRefreshPreferences, maxLoadedCommits: value })}
+                  />
+                </Space>
+              </div>
+              <div className="source-tree-control-group source-tree-filter-group">
+                <Typography.Text type="secondary" className="source-tree-control-label">筛选</Typography.Text>
+                <RepositoryHistoryFilters compact={compact} count={[commitAuthor,commitRange.startDate,commitRange.endDate].filter(Boolean).length}>
+                <Space wrap size={8}>
+                  {commitBranch && <Button onClick={() => selectBranchFilter('')}>全部引用</Button>}
+                  <Select
+                    allowClear
+                    placeholder="全部作者"
+                    value={commitAuthor}
+                    className="git-filter"
+                    options={authorOptions.map((author) => ({ label: author, value: author }))}
+                    onChange={(value) => setCommitAuthor(value ?? '')}
+                  />
+                  {compact ? <Typography.Text type="secondary">开始日期</Typography.Text> : null}
+                  <Input
+                    aria-label="开始日期"
+                    type="date"
+                    className="source-tree-date-filter"
+                    value={commitRange.startDate}
+                    onChange={(event) => {
+                      const nextRange = { ...commitRange, startDate: event.target.value }
+                      setCommitRange(nextRange)
+                      refreshCommits(nextRange)
+                    }}
+                  />
+                  {compact ? <Typography.Text type="secondary">结束日期</Typography.Text> : null}
+                  <Input
+                    aria-label="结束日期"
+                    type="date"
+                    className="source-tree-date-filter"
+                    value={commitRange.endDate}
+                    onChange={(event) => {
+                      const nextRange = { ...commitRange, endDate: event.target.value }
+                      setCommitRange(nextRange)
+                      refreshCommits(nextRange)
+                    }}
+                  />
+                </Space>
+                </RepositoryHistoryFilters>
+              </div>
+            </div>
           </div>
+          <div className="git-graph-filter-context" aria-label="当前提交范围"><span>{commitBranch ? `分支：${commitBranch}` : '全部引用'}{commitAuthor ? ` · 作者：${commitAuthor}` : ''}{commitRange.startDate || commitRange.endDate ? ` · 日期：${commitRange.startDate || '不限'} — ${commitRange.endDate || '不限'}` : ''} · 菱形为合并提交 · 虚线表示父提交在范围外</span>{commitBranch || commitAuthor || commitRange.startDate || commitRange.endDate ? <Button type="link" size="small" onClick={clearGraphFilters}>清除筛选</Button> : null}</div>
           {hasNewerCommits && <div ref={commitLoadPreviousRef} className="commit-load-more commit-load-previous"><Typography.Text type="secondary">{loadingMoreCommits ? '正在加载较新提交…' : '继续向上滚动以加载较新提交'}</Typography.Text></div>}
+          <GitGraphScroll width={graphMinimumTableWidth}>
           <Table
+            components={{ header: { cell: GitGraphHeader } }}
             rowKey="id"
             loading={loadingDetail}
             size="small"
@@ -19597,7 +20027,9 @@ function RepositoryLogTree({
             rowClassName={(commit) =>
               [
                 isWorkingTreeCommit(commit) ? 'working-tree-row' : '',
-                commit.hash === selectedCommit?.hash ? 'selected-row' : ''
+                commit.hash === selectedCommit?.hash ? 'selected-row' : '',
+                commit.hash === locatedCommitHash ? 'branch-locator-highlight' : '',
+                relatedHashes.has(commit.hash) ? 'git-graph-related-row' : ''
               ]
                 .filter(Boolean)
                 .join(' ')
@@ -19610,35 +20042,36 @@ function RepositoryLogTree({
                 width: graphColumnWidth,
                 className: 'commit-graph-column',
                 onCell: () => ({ style: { width: graphColumnWidth, minWidth: graphColumnWidth } }),
-                onHeaderCell: () => ({ style: { width: graphColumnWidth, minWidth: graphColumnWidth } }),
-                render: (_, commit) => <CommitGraphCell commit={commit} />
+                onHeaderCell: () => ({ style: { width: graphColumnWidth, minWidth: graphColumnWidth }, graphLayout, onGraphResize: graphView.saveWidth, graphWidthPreference: graphView.preferredWidth }),
+                render: (_, commit) => <CommitGraphCell commit={commit} layout={graphLayout} active={relatedHashes.has(commit.hash)} origin={commit.hash === graphHighlightHash} inspected={relationHash === commit.hash} onInspect={setRelationHash} onDismiss={dismissGraphRelations} onHighlight={setHoveredGraphHash} relationContent={relationHash === commit.hash ? <GitParentRelations commit={commit} rows={visibleGraphRows} onLocate={locateVisibleParent} onClear={clearGraphFilters} onOlder={() => { setRelationHash(''); void shiftCommitWindow('older') }} canClear={!!(commitBranch || commitAuthor || commitRange.startDate || commitRange.endDate)} canLoadOlder={hasOlderCommits && !loadingMoreCommits} /> : null} />
               },
               {
                 title: '提交',
                 dataIndex: 'message',
                 key: 'message',
+                onCell: () => ({ style: { minWidth: 360 } }),
                 render: (_, commit) => <CommitMessageCell commit={commit} branchTags={branchTags} currentBranch={activeBranchName} remoteNames={remoteNames} tagSyncSnapshot={tagSyncSnapshot} onOpenTagSync={openTagSync} />
               },
-              {
+              ...(!graphView.focused ? [{
                 title: '状态',
                 key: 'lifecycle',
-                width: 138,
+                width: compact ? 104 : 138,
                 render: (_, commit) => <CommitLifecycleCell commit={commit} onSave={saveCommitTestStatus} />
               },
-              { title: '提交人', key: 'author', width: 210, render: (_, commit) => <CommitAuthorCell commit={commit} /> },
+              { title: '提交人', key: 'author', width: compact ? 170 : 210, render: (_, commit) => <CommitAuthorCell commit={commit} /> },
               {
                 title: '时间',
                 dataIndex: 'committedAt',
                 key: 'committedAt',
-                width: 160,
+                width: compact ? 140 : 160,
                 render: (value, commit) => (isWorkingTreeCommit(commit) ? <Typography.Text type="secondary">未提交</Typography.Text> : new Date(value).toLocaleString())
               },
               {
                 title: '+/-',
                 key: 'lines',
-                width: 96,
+                width: compact ? 72 : 96,
                 render: (_, commit) => (isWorkingTreeCommit(commit) ? `${formatNumber(commit.filesChanged)} 文件` : `${formatNumber(commit.additions)} / ${formatNumber(commit.deletions)}`)
-              }
+              }] satisfies ColumnsType<BranchColoredGitGraphRow<RepositoryLogCommit>> : [])
             ]}
             dataSource={visibleGraphRows}
             tableLayout="fixed"
@@ -19646,22 +20079,22 @@ function RepositoryLogTree({
               expandedRowKeys: selectedCommit ? [selectedCommit.id] : [],
               expandedRowRender: (commit) =>
                 commit.hash === selectedCommit?.hash ? (
+                  <>
+                  {graphView.focused ? <div className="git-focus-commit-meta"><Typography.Text code copyable={!isWorkingTreeCommit(commit)}>{isWorkingTreeCommit(commit) ? '未提交工作区' : commit.hash}</Typography.Text><CommitAuthorCell commit={commit} /><span>{isWorkingTreeCommit(commit) ? '未提交' : new Date(commit.committedAt).toLocaleString()}</span><CommitLifecycleCell commit={commit} onSave={saveCommitTestStatus} /><span>{formatNumber(commit.additions)} / {formatNumber(commit.deletions)}</span></div> : null}
                   <CommitInlineDetail
-                    commit={commit}
                     files={commitFiles}
                     selectedFile={selectedFile}
                     loadingFiles={loadingFiles}
-                    graphColumnWidth={graphColumnWidth}
                     canOpenDiff={!isWorkingTreeCommit(commit)}
                     onSelectFile={(file) => {
                       selectCommitFile(file)
                     }}
-                  />
+                  /></>
                 ) : null,
               showExpandColumn: false
             }}
             pagination={false}
-            scroll={{ x: graphColumnWidth + 1002 }}
+            scroll={{ x: graphMinimumTableWidth }}
             locale={{
               emptyText: isEmptyRepositoryHistory ? (
                 <div className="empty-git-history">
@@ -19675,7 +20108,7 @@ function RepositoryLogTree({
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前范围没有提交" />
               )
             }}
-          />
+          /></GitGraphScroll>
           {graphRows.length > 0 && (
             <div ref={commitLoadMoreRef} className="commit-load-more">
               <Typography.Text type="secondary">
@@ -19716,40 +20149,71 @@ function RepositoryLogTree({
         onClose={() => setBranchDrawerOpen(false)}
       >
         <div className="branch-drawer">
-          <Button block type={commitBranch ? 'default' : 'primary'} onClick={() => selectBranchFilter('')}>
-            全部引用
-          </Button>
-          {branchGroups.map((group) => (
-            <div key={group.key} className="branch-drawer-section">
-              <div className="branch-drawer-heading">
-                <Typography.Text strong>{group.title}</Typography.Text>
-                <Tag>{group.items.length}</Tag>
+          <div className="branch-drawer-toolbar">
+            <Input
+              allowClear
+              autoFocus
+              prefix={<SearchOutlined />}
+              placeholder="搜索分支名称"
+              value={branchSearchQuery}
+              onChange={(event) => {
+                setBranchSearchQuery(event.target.value)
+                setLocatedCommitHash('')
+              }}
+            />
+            <Typography.Text type="secondary">匹配 {matchingBranchCount} / {countBranchGroupItems(branchGroups)} 个分支</Typography.Text>
+          </div>
+          <div className="branch-drawer-list-scroll">
+            <Button block type={commitBranch ? 'default' : 'primary'} onClick={() => selectBranchFilter('')}>
+              全部引用
+            </Button>
+            {filteredBranchGroups.map((group) => (
+              <div key={group.key} className="branch-drawer-section">
+                <div className="branch-drawer-heading">
+                  <Typography.Text strong>{group.title}</Typography.Text>
+                  <Tag>{group.items.length}</Tag>
+                </div>
+                <div className="branch-drawer-list">
+                  {group.items.length === 0 ? (
+                    <Typography.Text type="secondary">暂无匹配的{group.title}</Typography.Text>
+                  ) : (
+                    group.items.map((branch) => (
+                      <div
+                        key={`${group.key}:${branch.name}`}
+                        className={[
+                          'branch-drawer-item',
+                          branch.isCurrent ? 'is-current' : '',
+                          branch.isActive ? 'is-active' : ''
+                        ].filter(Boolean).join(' ')}
+                      >
+                        <button
+                          className="branch-drawer-locate"
+                          title={`定位到 ${branch.name}`}
+                          disabled={Boolean(locatingBranchName)}
+                          onClick={() => void locateBranchInLog(branch.name)}
+                        >
+                          <span className="branch-drawer-name">{branch.name}</span>
+                          <Space size={4}>
+                            {branch.isCurrent && <Tag color={currentBranchRefColor}>当前</Tag>}
+                            {branch.isActive && <Tag color="green">筛选中</Tag>}
+                          </Space>
+                        </button>
+                        <Button
+                          type="text"
+                          size="small"
+                          disabled={Boolean(locatingBranchName)}
+                          onClick={() => selectBranchFilter(branch.name)}
+                        >
+                          筛选
+                        </Button>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-              <div className="branch-drawer-list">
-                {group.items.length === 0 ? (
-                  <Typography.Text type="secondary">暂无{group.title}</Typography.Text>
-                ) : (
-                  group.items.map((branch) => (
-                    <button
-                      key={`${group.key}:${branch.name}`}
-                      className={[
-                        'branch-drawer-item',
-                        branch.isCurrent ? 'is-current' : '',
-                        branch.isActive ? 'is-active' : ''
-                      ].filter(Boolean).join(' ')}
-                      onClick={() => selectBranchFilter(branch.name)}
-                    >
-                      <span className="branch-drawer-name">{branch.name}</span>
-                      <Space size={4}>
-                        {branch.isCurrent && <Tag color={currentBranchRefColor}>当前</Tag>}
-                        {branch.isActive && <Tag color="green">筛选中</Tag>}
-                      </Space>
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-          ))}
+            ))}
+            {matchingBranchCount === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的分支" />}
+          </div>
         </div>
       </Drawer>
       <Drawer
@@ -19997,16 +20461,16 @@ function RepositoryTable({ repositories, branchTagRefreshToken = 0 }: { reposito
         title: '仓库',
         dataIndex: 'name',
         key: 'name',
-        width: 220,
+        width: 260,
         render: (name, repository) => {
           const depth = repositoryHierarchy.find((item) => item.repository.id === repository.id)?.depth ?? 0
           return (
-            <Space size={6} style={{ paddingLeft: depth * 20 }}>
-              <Typography.Text strong>{name}</Typography.Text>
+            <div className="table-label-with-tags" style={{ paddingInlineStart: Math.min(depth * 20, 60) }}>
+              <TableText value={name} strong />
               <Tag color={repository.repositoryKind === 'submodule' ? 'purple' : repository.parentRepositoryId ? 'cyan' : undefined}>
                 {getRepositoryKindLabel(repository)}
               </Tag>
-            </Space>
+            </div>
           )
         }
       },
@@ -20014,7 +20478,7 @@ function RepositoryTable({ repositories, branchTagRefreshToken = 0 }: { reposito
       { title: '远端数', dataIndex: 'remoteCount', key: 'remoteCount', width: 90 },
       { title: '本地分支', dataIndex: 'localBranchCount', key: 'localBranchCount', width: 100 },
       { title: '远端分支', dataIndex: 'remoteBranchCount', key: 'remoteBranchCount', width: 100 },
-      { title: '当前分支', dataIndex: 'currentBranch', key: 'currentBranch', width: 120 },
+      { title: '当前分支', dataIndex: 'currentBranch', key: 'currentBranch', width: 140, render: (value) => <TableText value={value} /> },
       { title: '最近提交', dataIndex: 'latestCommit', key: 'latestCommit', width: 260, render: (value) => <TableText value={value} /> },
       { title: 'Git 身份', key: 'identity', width: 220, render: (_, repository) => <RepositoryIdentityCell repository={repository} /> },
       { title: '默认远端', dataIndex: 'remoteUrl', key: 'remoteUrl', width: 260, render: (value) => (value ? <TableText value={value} /> : <Typography.Text type="secondary">未配置</Typography.Text>) },
@@ -20030,9 +20494,10 @@ function RepositoryTable({ repositories, branchTagRefreshToken = 0 }: { reposito
         title: '操作',
         key: 'actions',
         width: 190,
+        fixed: 'right',
         render: (_, repository) => (
           <Space>
-            <Button size="small" onClick={() => openRepositoryDetail(repository)}>详情</Button>
+            <Button size="small" icon={<BranchesOutlined />} onClick={() => openRepositoryDetail(repository)}>提交树</Button>
             <Button size="small" icon={<EditOutlined />} onClick={() => setSelectedRepository(repository)}>
               身份
             </Button>
@@ -20056,7 +20521,7 @@ function RepositoryTable({ repositories, branchTagRefreshToken = 0 }: { reposito
         locale={{ emptyText: <Empty description="这个项目下还没有仓库" /> }}
       />
       <Drawer
-        title={detailRepository ? `仓库详情：${detailRepository.name}` : '仓库详情'}
+        title={detailRepository ? `提交树：${detailRepository.name}` : '提交树'}
         open={Boolean(detailRepository)}
         width={1280}
         onClose={() => setDetailRepository(null)}
@@ -21128,7 +21593,6 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
       const record = await window.forgeDesk.createRsaPrivateKey(values)
       setRecords((current) => [record, ...current])
       form.resetFields()
-      form.setFieldsValue({ keySize: 2048 })
       setGenerationModalOpen(false)
       message.success('RSA 私钥已生成')
     } catch (error) {
@@ -21145,7 +21609,6 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
 
     setGenerationModalOpen(false)
     form.resetFields()
-    form.setFieldsValue({ keySize: 2048 })
   }
 
   function openEditRecord(record: RsaPrivateKeyRecord): void {
@@ -21236,10 +21699,13 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
         render: (_, record) => (
           <Space wrap>
             <Tooltip title="复制公钥">
-              <Button size="small" icon={<UnlockOutlined />} onClick={() => copyText(record.publicKeyPem, 'RSA 公钥已复制')} />
+              <Button size="small" icon={<UnlockOutlined />} aria-label="复制公钥" onClick={() => copyText(record.publicKeyPem, 'RSA 公钥已复制')} />
             </Tooltip>
             <Tooltip title="复制私钥">
-              <Button size="small" icon={<LockOutlined />} onClick={() => copyText(record.privateKeyPem, 'RSA 私钥已复制')} />
+              <Button size="small" icon={<LockOutlined />} aria-label="复制私钥" onClick={() => copyText(record.privateKeyPem, 'RSA 私钥 PEM 已复制')} />
+            </Tooltip>
+            <Tooltip title="复制十六进制指纹">
+              <Button size="small" icon={<CopyOutlined />} aria-label="复制十六进制指纹" onClick={() => copyText(record.fingerprintHex, 'SHA-256 十六进制指纹已复制')} />
             </Tooltip>
             <Tooltip title="命名和备注">
               <Button size="small" icon={<EditOutlined />} onClick={() => openEditRecord(record)} />
@@ -21317,14 +21783,20 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
         onCancel={closeGenerationModal}
       >
         <Alert type="info" showIcon message="私钥完整内容只保存在本机应用数据库中。" />
-        <Form form={form} layout="vertical" className="rsa-generation-modal-form" initialValues={{ keySize: 2048 }} onFinish={generateRsaPrivateKey}>
+        <Form form={form} layout="vertical" className="rsa-generation-modal-form" initialValues={{ keySize: 3072 }} onFinish={generateRsaPrivateKey}>
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入记录名称' }]}>
             <Input placeholder="例如：支付回调签名私钥" />
           </Form.Item>
-          <Form.Item name="keySize" label="位数" rules={[{ required: true, message: '请选择 RSA 位数' }]}>
+          <Form.Item
+            name="keySize"
+            label="位数"
+            rules={[{ required: true, message: '请选择 RSA 位数' }]}
+            extra="公钥指数为 65537。OmniVault 通信密钥可选 3072 或 4096 位。"
+          >
             <Select
               options={[
                 { label: '2048 位', value: 2048 },
+                { label: '3072 位', value: 3072 },
                 { label: '4096 位', value: 4096 }
               ]}
             />
@@ -22195,13 +22667,67 @@ function PasswordGeneratorTool({ onBack }: { onBack: () => void }): JSX.Element 
 }
 
 function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppProps): JSX.Element {
-  const { loadingWorkspace, loadWorkspace, selectedProjectId, projects, setSelectedProjectId } = useForgeDeskStore()
-  const [appMode, setAppMode] = useState<AppMode>(() => readStoredAppMode())
+  const projectWindowId = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('projectId')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const { loadingWorkspace, loadWorkspace, selectedProjectId, projects, setSelectedProjectId } = useForgeDeskStore(useShallow(state => ({ loadingWorkspace: state.loadingWorkspace, loadWorkspace: state.loadWorkspace, selectedProjectId: state.selectedProjectId, projects: state.projects, setSelectedProjectId: state.setSelectedProjectId })))
+  const [appMode, setAppMode] = useState<AppMode>(() => projectWindowId ? 'full' : readStoredAppMode())
   const [chromePreferences, setChromePreferences] = useState<AppChromePreferences>(() => readStoredAppChromePreferences())
-  const [activeKey, setActiveKey] = useState<AppActiveKey>(() => (readStoredAppMode() === 'simple' ? 'projects' : 'overview'))
+  const [activeKey, setLegacyActiveKey] = useState<AppActiveKey>('projects')
+  const [modernLayout, setModernLayout] = useState(() => {try{return localStorage.getItem(workspaceLayoutKey) !== 'legacy'}catch{return true}})
+  const navigation = useWorkspaceNavigation(projectWindowId)
+  useEffect(() => window.forgeDesk?.onTaskFocus?.(entityId => { setModernLayout(true); navigation.go({ ...globalPage('tasks'), taskScope: 'all', entityId }) }), [navigation.go])
+  const route = navigation.route
+  const [configurationRequest, setConfigurationRequest] = useState<ConfigurationRequest | null>(null)
+  const configurationContext = useRef<{ projectId?: string; repositoryId?: string }>({})
+  configurationContext.current = {
+    projectId: configurationRequest?.projectId ?? (modernLayout ? (route.scope === 'project' ? route.projectId : undefined) : activeKey === 'projects' ? selectedProjectId || undefined : undefined),
+    repositoryId: configurationRequest?.repositoryId ?? (modernLayout && route.scope === 'project' ? route.repositoryId : undefined)
+  }
+  useEffect(() => registerConfigurationNavigator({
+    context: () => configurationContext.current,
+    open: request => setConfigurationRequest(current => current?.target === request.target && current.projectId === request.projectId && current.repositoryId === request.repositoryId ? current : request)
+  }), [])
+  const [terminalVisible, setTerminalVisible] = useState(false)
+  const [aiToolFilter, setAiToolFilter] = useState('')
+  const [aiShowArchivedProjects, setAiShowArchivedProjects] = useState(false)
+  const [aiVisited, setAiVisited] = useState(false)
+  const [terminalVisited, setTerminalVisited] = useState(false)
+  const lastProjectRoute = useRef<ProjectRoute>()
+  const lastAiRoute = useRef<Extract<AppRoute, {scope:'global'}>>(globalPage('ai'))
+  if (route.scope === 'project') lastProjectRoute.current = route
+  if (route.scope === 'global' && route.area === 'ai') lastAiRoute.current = route
+  function setActiveKey(key: AppActiveKey): void {
+    setLegacyActiveKey(key === 'overview' ? 'projects' : key)
+    if (modernLayout) {
+      if (key === 'terminal') { setTerminalVisible(true); setTerminalVisited(true) }
+      else navigation.go(legacyRoute(key))
+    }
+  }
+  function changeLayout(modern: boolean): void { try{localStorage.setItem(workspaceLayoutKey, modern ? 'hierarchical' : 'legacy')}catch{message.warning('无法保存布局偏好，本窗口切换仍然生效')}setModernLayout(modern) }
+  useEffect(() => {
+    if (route.scope === 'global' && route.area === 'ai') setAiVisited(true)
+    if (route.scope === 'project' && !loadingWorkspace && !projects.some(project => project.id === route.projectId)) { message.warning('项目不存在，已返回项目列表'); navigation.go(globalPage('projects')) }
+    if(route.scope==='global'&&route.projectFilter&&!loadingWorkspace&&!projects.some(project=>project.id===route.projectFilter)){message.warning('筛选项目已失效，已返回全部项目');navigation.go({...route,projectFilter:undefined,entityId:undefined})}
+    if (route.scope === 'global' && route.area === 'ai' && route.projectFilter && !aiShowArchivedProjects && projects.some((project) => project.id === route.projectFilter && project.archivedAt)) navigation.go({ ...route, projectFilter: undefined, entityId: undefined })
+  }, [route, loadingWorkspace, projects, aiShowArchivedProjects])
+  useEffect(()=>{
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const apply=(snapshot:WorkspaceSnapshot)=>useForgeDeskStore.getState().applyWorkspace(snapshot)
+    const refresh=()=>{if(timer)clearTimeout(timer);timer=setTimeout(()=>{timer=undefined;void useForgeDeskStore.getState().loadWorkspace().catch(()=>{/* Keep usable cached rows. */})},150)}
+    const unsubscribe=window.forgeDesk?.onWorkspaceUpdated?.(apply)
+    window.addEventListener('focus',refresh)
+    return()=>{unsubscribe?.();window.removeEventListener('focus',refresh);if(timer)clearTimeout(timer)}
+  },[])
   const usesCustomTitleBar = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform)
-  const [settingsInitialModule, setSettingsInitialModule] = useState<SettingsModuleKey>('overview')
+  const [settingsActiveModule, setSettingsActiveModule] = useState<SettingsModuleKey>('appearance')
+  const [settingsBackKey, setSettingsBackKey] = useState<AppActiveKey>('overview')
   const [creatingProject, setCreatingProject] = useState(false)
+  const directoryControllerRef = useRef<DirectoryController | null>(null)
+  const directoryArchived = useRef(false)
+  if (route.scope === 'global' && route.area === 'projects') directoryArchived.current = route.page === 'archived'
+  const createDirectoryProject = useCallback(() => setCreatingProject(true), [])
+  const directoryAction = useCallback<DirectoryController['run']>((action, ids) => directoryControllerRef.current?.run(action, ids), [])
+  const openArchiveDirectory = useCallback(() => navigation.go(globalPage('projects', directoryArchived.current ? 'list' : 'archived')), [navigation.go])
   const [initialization, setInitialization] = useState<InitializationSnapshot | null>(null)
   const [initializationLoading, setInitializationLoading] = useState(true)
   const [terminalOpenRequest, setTerminalOpenRequest] = useState<TerminalOpenRequest | null>(null)
@@ -22211,6 +22737,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   const [systemLogFilter, setSystemLogFilter] = useState<SystemLogFilter>('all')
   const [projectGitTaskLogs, setProjectGitTaskLogs] = useState<ProjectGitTaskLog[]>([])
   const [projectGitTaskDrawerOpen, setProjectGitTaskDrawerOpen] = useState(false)
+  const openDirectoryLogs = useCallback(() => setProjectGitTaskDrawerOpen(true), [])
   const [deploymentRefreshActive, setDeploymentRefreshActive] = useState(false)
   const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>({
     status: 'idle',
@@ -22219,14 +22746,32 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   const [appUpdateActionBusy, setAppUpdateActionBusy] = useState(false)
   const [appRuntimeInfo, setAppRuntimeInfo] = useState<AppRuntimeInfo | null>(null)
   const [quickBuildState, setQuickBuildState] = useState<QuickBuildState>(() => createInitialQuickBuildState())
-  const [codexMonitorFocusAlert, setCodexMonitorFocusAlert] = useState<CodexUncommittedAlert | null>(null)
-  const [pendingCodexSessionId, setPendingCodexSessionId] = useState('')
-  const [codexSessionBackKey, setCodexSessionBackKey] = useState<AppActiveKey>('overview')
+  const [quickBuildDetailsOpen, setQuickBuildDetailsOpen] = useState(false)
+  const [codexWorkspaceTarget, setCodexWorkspaceTarget] = useState<CodexWorkspaceTarget | null>(null)
+  const [titlebarProjectLocation, setTitlebarProjectLocation] = useState<AppTitlebarProjectLocation>(null)
   const terminalOpenRequestIdRef = useRef(0)
+  const codexWorkspaceRequestIdRef = useRef(0)
   const quickBuildStateRef = useRef(quickBuildState)
   const systemLogSummary = useMemo(() => createSystemLogSummary(systemLogs), [systemLogs])
   const projectGitTaskRunningCount = useMemo(() => countRunningProjectGitTaskLogs(projectGitTaskLogs), [projectGitTaskLogs])
   const isSimpleMode = !isFullAppMode(appMode)
+  const activeSettingsModuleTitle = settingsModuleDefinitions.find((module) => module.key === settingsActiveModule)?.title
+  const titlebarBreadcrumbs = useMemo(() => createAppTitlebarBreadcrumbs({
+    activeKey,
+    projectLocation: titlebarProjectLocation,
+    settingsModuleTitle: activeSettingsModuleTitle
+  }), [activeKey, activeSettingsModuleTitle, titlebarProjectLocation])
+  const handleTitlebarProjectLocationChange = useCallback((location: AppTitlebarProjectLocation): void => {
+    setTitlebarProjectLocation((current) => (
+      current?.name === location?.name && current?.tabLabel === location?.tabLabel ? current : location
+    ))
+  }, [])
+
+  useEffect(() => {
+    if (activeKey !== 'projects') {
+      setTitlebarProjectLocation((current) => current ? null : current)
+    }
+  }, [activeKey])
 
   useEffect(() => {
     if (!window.forgeDesk) {
@@ -22280,18 +22825,18 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   }, [])
 
   useEffect(() => {
-    if (!isNavigationKeyVisible(appMode, activeKey)) {
+    if (!modernLayout && !isNavigationKeyVisible(appMode, activeKey)) {
       setActiveKey('projects')
     }
-  }, [activeKey, appMode])
+  }, [activeKey, appMode, modernLayout])
 
   useEffect(() => {
     if (!window.forgeDesk) return undefined
     return window.forgeDesk.onCodexMonitorFocus((alert) => {
-      setCodexMonitorFocusAlert(alert)
-      setCodexSessionBackKey('overview')
       if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
-      setActiveKey('codex-sessions')
+      codexWorkspaceRequestIdRef.current += 1
+      setCodexWorkspaceTarget({ focusAlert: alert, id: codexWorkspaceRequestIdRef.current, tab: 'projects' })
+      setActiveKey('ai-tools')
     })
   }, [appMode])
 
@@ -22407,26 +22952,38 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       quickBuildStateRef.current = nextState
       setQuickBuildState(nextState)
 
-      if (!task || task.status === 'running' || previous.taskId !== task.id || previous.status !== 'running') {
+      if (!task) {
         return
       }
 
-      const resultTitle = getQuickBuildTaskResultTitle(task)
       const success = task.status === 'succeeded'
+      const level = task.status === 'running' ? 'info' : success ? 'success' : task.status === 'cancelled' ? 'warning' : 'error'
+      const title = task.status === 'running' ? '快速构建执行中' : getQuickBuildTaskResultTitle(task)
+      const taskLog = formatQuickBuildTaskLogMessage(task)
+      const taskMeta = {
+        command: task.command,
+        cwd: task.cwd,
+        exitCode: task.exitCode,
+        signal: task.signal,
+        taskId: task.id
+      }
 
-      appendSystemLog({
-        level: success ? 'success' : task.status === 'cancelled' ? 'warning' : 'error',
-        source: '快速构建',
-        title: resultTitle,
-        message: formatQuickBuildTaskLogMessage(task),
-        meta: {
-          command: task.command,
-          cwd: task.cwd,
-          exitCode: task.exitCode,
-          signal: task.signal,
-          taskId: task.id
+      setSystemLogs((current) => {
+        const existingIndex = current.findIndex((log) => log.source === '快速构建' && log.meta?.taskId === task.id)
+        const nextEntry = createSystemLogEntry({ level, source: '快速构建', title, message: taskLog, meta: taskMeta })
+
+        if (existingIndex === -1) {
+          return [nextEntry, ...current].slice(0, 300)
         }
+
+        const existing = current[existingIndex]
+        const updatedEntry = { ...nextEntry, id: existing.id, time: existing.time }
+        return current.map((log, index) => index === existingIndex ? updatedEntry : log)
       })
+
+      if (task.status === 'running' || previous.taskId !== task.id || previous.status !== 'running') {
+        return
+      }
 
       if (success) {
         const prompt = createQuickBuildCompletionPrompt(task)
@@ -22445,7 +23002,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
             ),
             okText: prompt.restartText,
             cancelText: prompt.cancelText,
-            onOk: () => restartQuickBuildApp(task.cwd)
+            onOk: () => restartQuickBuildApp(task.cwd, task.id)
           })
         } else {
           message.success('快速构建完成')
@@ -22453,7 +23010,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       } else if (task.status === 'cancelled') {
         message.warning('快速构建已终止')
       } else {
-        message.error(resultTitle)
+        message.error(getQuickBuildTaskResultTitle(task))
       }
     })
 
@@ -22476,7 +23033,6 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     tools: <ToolOutlined />,
     'system-monitor': <DesktopOutlined />,
     'system-info': <InfoCircleOutlined />,
-    'codex-sessions': <HistoryOutlined />,
     'ai-chat': <RobotOutlined />,
     terminal: <CodeOutlined />,
     settings: <SettingOutlined />
@@ -22509,6 +23065,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   const quickBuildTooltip = (
     <div className="quick-build-tooltip">
       <Typography.Text strong>快速构建</Typography.Text>
+      <span>右键查看阶段耗时或强制完整重建</span>
       {!appRuntimeInfo?.canQuickBuild ? <span>未识别源码目录，点击后可以选择 ForgeDesk 源码目录</span> : null}
       <span>状态：{getQuickBuildStatusText(quickBuildState.status)}</span>
       <span>命令：{quickBuildState.command}</span>
@@ -22534,29 +23091,40 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   function openTerminalRequest(request: Omit<TerminalOpenRequest, 'requestId'>): void {
     terminalOpenRequestIdRef.current += 1
     setTerminalOpenRequest({ ...request, requestId: terminalOpenRequestIdRef.current })
+    if (modernLayout) { setTerminalVisible(true); setTerminalVisited(true) }
   }
 
   function openNavigationKey(key: AppNavigationKey): void {
-    if (!isNavigationKeyVisible(appMode, key)) {
+    if (!modernLayout && !isNavigationKeyVisible(appMode, key)) {
       return
     }
 
     if (key === 'settings') {
-      setSettingsInitialModule('overview')
-    }
-
-    if (key === 'codex-sessions') {
-      setCodexSessionBackKey('overview')
-      setPendingCodexSessionId('')
+      if (activeKey !== 'settings') {
+        setSettingsBackKey(activeKey)
+      }
     }
 
     setActiveKey(key)
   }
 
+  async function openProjectWindow(projectId: string): Promise<void> {
+    if (!window.forgeDesk) {
+      message.warning('请在 ForgeDesk 桌面应用中打开项目窗口')
+      return
+    }
+
+    try {
+      await window.forgeDesk.openProjectWindow(projectId)
+    } catch (error) {
+      message.error(getErrorMessage(error, '打开项目窗口失败'))
+    }
+  }
+
   function handleAppModeChange(nextMode: AppMode): void {
     const nextAppMode = writeStoredAppMode(nextMode)
     setAppMode(nextAppMode)
-    setActiveKey('projects')
+    if (!modernLayout) setActiveKey('projects')
     setCreatingProject(false)
   }
 
@@ -22565,30 +23133,41 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   }
 
   function openCodex(): void {
+    codexWorkspaceRequestIdRef.current += 1
+    setCodexWorkspaceTarget({ id: codexWorkspaceRequestIdRef.current, tab: 'projects' })
     setActiveKey('ai-tools')
   }
 
   function openCodexMonitor(): void {
-    setCodexSessionBackKey('overview')
     if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
-    setActiveKey('codex-sessions')
+    openCodex()
   }
 
   function openManagedTaskCodexConversation(sessionId: string): void {
-    setCodexSessionBackKey('tasks')
     if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
-    setPendingCodexSessionId(sessionId)
-    setActiveKey('codex-sessions')
+    codexWorkspaceRequestIdRef.current += 1
+    setCodexWorkspaceTarget({ focusSessionId: sessionId, id: codexWorkspaceRequestIdRef.current, tab: 'projects' })
+    if (modernLayout) navigation.go({...globalPage('ai','sessions'),entityId:sessionId})
+    else setActiveKey('ai-tools')
   }
 
   function openForgeProjectFromCodex(projectId: string): void {
     setSelectedProjectId(projectId)
-    setActiveKey('projects')
+    if (modernLayout) navigation.openProject(projectId)
+    else setActiveKey('projects')
   }
 
   function openSettingsModule(module: SettingsModuleKey): void {
-    setSettingsInitialModule(module)
-    setActiveKey('settings')
+    if (activeKey !== 'settings') {
+      setSettingsBackKey(activeKey)
+    }
+    setSettingsActiveModule(module)
+    if (modernLayout) navigation.go(globalPage('settings',module))
+    else setActiveKey('settings')
+  }
+
+  function closeSettings(): void {
+    setActiveKey(isNavigationKeyVisible(appMode, settingsBackKey) && settingsBackKey !== 'settings' ? settingsBackKey : 'overview')
   }
 
   function openGlobalTerminalRequest(request: Omit<TerminalOpenRequest, 'requestId'>): void {
@@ -22643,20 +23222,21 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     await window.forgeDesk.openAppReleases()
   }
 
-  async function startQuickBuild(): Promise<void> {
+  async function startQuickBuild(force = false): Promise<void> {
     if (!window.forgeDesk) {
       message.warning('请在 ForgeDesk 桌面应用中启动快速构建')
       return
     }
 
     if (quickBuildState.status === 'running') {
+      setQuickBuildDetailsOpen(true)
       message.info('快速构建正在后台运行')
       return
     }
 
     let cwd = appRuntimeInfo?.projectRoot || quickBuildState.cwd
 
-    if (appRuntimeInfo?.canQuickBuild === false) {
+    if (shouldSelectQuickBuildDirectory(appRuntimeInfo?.canQuickBuild, quickBuildState.status)) {
       const selectedPath = await window.forgeDesk.selectDirectory()
 
       if (!selectedPath) {
@@ -22683,19 +23263,9 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
 
     quickBuildStateRef.current = runningState
     setQuickBuildState(runningState)
-    appendSystemLog({
-      level: 'info',
-      source: '快速构建',
-      title: '开始快速构建',
-      message: `正在执行 ${quickBuildCommand}`,
-      meta: {
-        command: quickBuildCommand,
-        cwd
-      }
-    })
-
     try {
-      const task = await window.forgeDesk.startQuickBuild({ cwd })
+      setQuickBuildDetailsOpen(true)
+      const task = await window.forgeDesk.startQuickBuild({ cwd, force })
       const nextState = createQuickBuildStateFromTask(task, cwd)
 
       quickBuildStateRef.current = nextState
@@ -22703,6 +23273,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       message.success('快速构建已在后台开始')
     } catch (error) {
       const errorMessage = getErrorMessage(error, '快速构建启动失败')
+      setAppRuntimeInfo((current) => current ? { ...current, canQuickBuild: false } : current)
       const nextState: QuickBuildState = {
         ...runningState,
         finishedAt: new Date().toISOString(),
@@ -22726,7 +23297,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     }
   }
 
-  async function restartQuickBuildApp(cwd: string): Promise<void> {
+  async function restartQuickBuildApp(cwd: string, taskId?: string): Promise<void> {
     if (!window.forgeDesk) {
       message.warning('请在 ForgeDesk 桌面应用中重启')
       return
@@ -22735,7 +23306,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     let result
 
     try {
-      result = await window.forgeDesk.restartQuickBuildApp({ cwd })
+      result = await window.forgeDesk.restartQuickBuildApp({ cwd, taskId })
     } catch (error) {
       message.error(getErrorMessage(error, '快速重启失败'))
       throw error
@@ -22852,6 +23423,8 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       quickBuildTooltip={quickBuildTooltip}
       versionLabel={appVersionLabel}
       onQuickBuild={() => startQuickBuild().catch((error) => message.error(getErrorMessage(error, '快速构建启动失败')))}
+      onInspectQuickBuild={() => setQuickBuildDetailsOpen(true)}
+      onForceQuickBuild={() => void startQuickBuild(true).catch(error => message.error(getErrorMessage(error)))}
       onOpenLogs={() => setSystemLogDrawerOpen(true)}
       onOpenSystemMonitor={() => setActiveKey('system-monitor')}
       onOpenProjectGitTasks={() => setProjectGitTaskDrawerOpen(true)}
@@ -22861,6 +23434,34 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       onOpenForgeProject={openForgeProjectFromCodex}
     />
   )
+  const closeConfiguration = () => {
+    const projectId = configurationRequest?.projectId
+    setConfigurationRequest(null)
+    window.dispatchEvent(new CustomEvent('configuration-updated', { detail: projectId }))
+    if (projectId) window.dispatchEvent(new CustomEvent('project-services-changed', { detail: projectId }))
+  }
+  const configurationTarget = configurationRequest ? configurationTargets[configurationRequest.target] : null
+  const configurationProject = projects.find(project => project.id === configurationRequest?.projectId)
+  const configurationDrawer = configurationRequest && configurationTarget ? <Drawer
+    title={configurationProject && configurationTarget.scope === 'project' ? `${configurationProject.name} · ${configurationTarget.title}` : configurationTarget.title}
+    className="configuration-drawer" rootClassName="configuration-drawer-root" open width="min(1080px, 100vw)" onClose={closeConfiguration}
+    extra={<Button onClick={closeConfiguration}>返回刚才的操作</Button>}
+  >
+    <Alert type="info" showIcon message="当前操作已保留" description="完成配置后，点击“返回刚才的操作”继续，无需重新填写。" style={{ marginBottom: 16 }} />
+    {configurationTarget.scope === 'project' ? configurationProject ? <ProjectSettingsPanel
+      key={`${configurationRequest.target}:${configurationProject.id}`} project={configurationProject}
+      repositories={useForgeDeskStore.getState().repositories.filter(repository => repository.projectId === configurationProject.id && (configurationRequest.target !== 'repositories' || !configurationRequest.repositoryId || repository.id === configurationRequest.repositoryId))} contributors={[]}
+      initialModule={configurationTarget.module as ProjectSettingsModuleKey} allowedModules={[configurationTarget.module as ProjectSettingsModuleKey]}
+      initialGitTab={configurationRequest.target === 'repositories' ? 'remotes' : undefined}
+      onSummaryChanged={() => loadWorkspace()} onBranchTagsChanged={() => undefined}
+    /> : <Space direction="vertical" style={{ width: '100%' }}><Typography.Text>选择需要配置的项目</Typography.Text><Select aria-label="选择需要配置的项目" placeholder="选择项目" style={{ width: '100%' }} options={projects.filter(project => !project.archivedAt).map(project => ({ value: project.id, label: project.name }))} onChange={projectId => setConfigurationRequest(current => current ? { ...current, projectId } : null)} /></Space>
+    : configurationRequest.target === 'ai-accounts' ? <AiToolsPanel view="accounts" projectId={null} projectPath="" onOpenTerminal={() => setActiveKey('terminal')} />
+    : <SettingsPanel embedded activeModule={configurationTarget.module as SettingsModuleKey}
+      onActiveModuleChange={module => { if (Object.hasOwn(configurationTargets, module)) setConfigurationRequest({ target: module as ConfigurationRequest['target'] }) }}
+      onBack={closeConfiguration} themePreference={themePreference} resolvedTheme={resolvedTheme} onThemePreferenceChange={onThemePreferenceChange}
+      chromePreferences={chromePreferences} onChromePreferencesChange={handleChromePreferencesChange} />}
+  </Drawer> : null
+  const quickBuildDrawer = <QuickBuildPanel open={quickBuildDetailsOpen} task={quickBuildState} onClose={() => setQuickBuildDetailsOpen(false)} onForce={() => void startQuickBuild(true).catch(error => message.error(getErrorMessage(error)))} onCancel={() => void window.forgeDesk.cancelQuickBuild().catch(error => message.error(getErrorMessage(error)))} onRestart={() => void restartQuickBuildApp(quickBuildState.cwd, quickBuildState.taskId).catch(() => undefined)} />
   const appUpdateBanner = (
     <AppUpdateBanner
       state={appUpdateState}
@@ -22872,20 +23473,95 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
 
   if (!initializationLoading && initialization?.requiresProject) {
     return (
-      <InitializationWizard
+      <><InitializationWizard
         onComplete={(projectId) => {
           setInitialization((current) => current ? { ...current, requiresProject: false, currentProject: current.currentProject } : current)
           setActiveKey('projects')
           useForgeDeskStore.getState().setSelectedProjectId(projectId)
         }}
-      />
+      />{configurationDrawer}</>
     )
+  }
+
+  if (modernLayout) {
+    const isProjects = route.scope === 'global' && route.area === 'projects'
+    const projectVisible = route.scope === 'project'
+    const currentProjectRoute = route.scope === 'project' ? route : lastProjectRoute.current
+    const aiRoute = lastAiRoute.current
+    const aiVisible = route.scope === 'global' && route.area === 'ai' && route.page !== 'assistant'
+    const backToTools = () => navigation.go(globalPage('toolbox'))
+    function renderGlobalPage(): JSX.Element | null {
+      if (route.scope !== 'global' || route.area === 'projects' || route.area === 'ai' && route.page !== 'assistant') return null
+      if (route.area === 'workbench') return <ProgressOverview onNavigate={navigation.go} onCreateProject={() => setCreatingProject(true)} />
+      if (route.area === 'tasks') return <TaskListPanel embedded scope={route.taskScope}
+        onScopeChange={taskScope => navigation.go({ ...route, taskScope, entityId: undefined })}
+        entityId={route.entityId} onSelectTask={entityId => navigation.go({ ...route, entityId })}
+        onOpenProject={id => navigation.go(projectPage(id, 'tasks'))} />
+      if (route.area === 'ai') return <AiChatPanel usesCustomTitleBar={false} onBack={navigation.back} onOpenAiSettings={()=>openSettingsModule('ai')} />
+      if (route.area === 'resources') {
+        if (route.page === 'services') return <GlobalServiceCenterPanel onSystemLog={appendSystemLog} onDeploymentRefreshActiveChange={setDeploymentRefreshActive} onOpenSystemLog={()=>setSystemLogDrawerOpen(true)} />
+        if (route.page === 'data-sources') return <DataSourcePanel />
+        if (route.page === 'docker') return <DockerPanel onOpenTerminalRequest={openGlobalTerminalRequest} />
+      }
+      if (route.area === 'toolbox') {
+        if (route.page === 'password') return <PasswordGeneratorTool onBack={backToTools} />
+        if (route.page === 'rsa') return <RsaPrivateKeyTool onBack={backToTools} />
+        if (route.page === 'env-diff') return <FileDiffTool onBack={backToTools} />
+        if (route.page === 'excel') return <ExcelTool onBack={backToTools} />
+        if (route.page === 'cli-environment') return <CliEnvironmentTool onBack={backToTools} />
+        if (route.page === 'docs') return <OaDocsPanel onOpenSettings={()=>openSettingsModule('oa')} />
+        if (route.page === 'news') return <MarketNewsDashboard />
+        if (route.page === 'system-monitor') return <SystemMonitorPanel onBack={backToTools} />
+        if (route.page === 'system-info') return <SystemInfoPanel onBack={backToTools} />
+        const category = findDirectory(TOOL_DIRECTORY, route.page)
+        return <DirectoryLanding title={category?.label ?? '工具箱'} items={category?.children ?? TOOL_DIRECTORY} onSelect={page=>page==='terminal'?setActiveKey('terminal'):navigation.go(globalPage('toolbox',page))} />
+      }
+      if (route.area === 'settings') {
+        if (route.page === 'layout') return <Card title="布局与恢复"><Typography.Paragraph>当前使用分层项目目录。恢复旧布局仅改变界面入口，不迁移、删除业务数据，也不会停止后台任务。</Typography.Paragraph><Button onClick={()=>changeLayout(false)}>恢复旧布局</Button></Card>
+        if (route.page === 'ai-accounts') return <AiToolsPanel view="accounts" projectId={null} projectPath="" onOpenTerminal={()=>setActiveKey('terminal')} />
+        const category = findDirectory(SETTINGS_DIRECTORY,route.page)
+        if (category?.children) return <DirectoryLanding title={category.label} items={category.children} onSelect={page=>navigation.go(globalPage('settings',page))} />
+        return <SettingsPanel activeModule={route.page as SettingsModuleKey} onActiveModuleChange={module=>navigation.go(globalPage('settings',module))} onBack={navigation.back} themePreference={themePreference} resolvedTheme={resolvedTheme} onThemePreferenceChange={onThemePreferenceChange} chromePreferences={chromePreferences} onChromePreferencesChange={handleChromePreferencesChange} onSystemLog={appendSystemLog} onDeploymentRefreshActiveChange={setDeploymentRefreshActive} onOpenSystemLog={()=>setSystemLogDrawerOpen(true)} />
+      }
+      return null
+    }
+    const openContextTerminal = () => {
+      const project = route.scope==='project'?projects.find(project=>project.id===route.projectId):undefined
+      const repo = route.scope==='project'&&route.repositoryId?useForgeDeskStore.getState().repositories.find(repo=>repo.id===route.repositoryId&&repo.projectId===route.projectId):undefined
+      if(repo)openTerminalRequest({cwd:repo.localPath,projectId:repo.projectId,repositoryId:repo.id,title:repo.name,reuseKey:`repository:${repo.id}`})
+      else if(project)openTerminalRequest(createProjectTerminalOpenRequest(project))
+      else setActiveKey('terminal')
+    }
+    const terminal = (
+      <WorkspaceTerminalPanel visible={terminalVisible} onHide={() => setTerminalVisible(false)} onOpenRemote={() => setTerminalRemoteDrawerOpen(true)}>
+        {terminalVisited ? <TerminalWorkspace autoOpen={false} defaultTitle="ForgeDesk CLI" openRequest={terminalOpenRequest} projectId={terminalOpenRequest?.projectId} resolvedTheme={resolvedTheme} /> : null}
+      </WorkspaceTerminalPanel>
+    )
+    return <div className="workspace-production-root">
+      <WorkspaceShell route={route} projects={projects} onNavigate={navigation.go} onOpenProject={navigation.openProject} onOpenTerminal={openContextTerminal} onBack={navigation.back} onForward={navigation.forward} canBack={navigation.canBack} canForward={navigation.canForward} projectWindow={!!projectWindowId} terminal={terminal} macWindowControls={usesCustomTitleBar} banner={appUpdateBanner} chromeControls={<>
+        {chromePreferences.codexStatus === 'top' ? <CodexStatusControl placement="top" onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} /> : null}
+        {chromePreferences.appModeSwitcher === 'top' ? <AppModeSwitcher mode={appMode} onChange={handleAppModeChange} compact /> : null}
+      </>}>
+        {loadingWorkspace ? <Spin/> : <>
+          <div hidden={!isProjects}><ProjectDirectory visible={isProjects} archived={directoryArchived.current} mode={appMode} onNavigate={navigation.go} onCreate={createDirectoryProject} onOpen={navigation.openProject} onArchiveList={openArchiveDirectory} onLogs={openDirectoryLogs} onAction={directoryAction} /></div>
+          <div hidden={!projectVisible}><WorkspaceVisibilityProvider value={projectVisible}><ProjectOverview directoryControllerRef={directoryControllerRef} mode={appMode} projectWindow={!!projectWindowId} focusProjectId={currentProjectRoute?.projectId??null} onCreateProject={()=>setCreatingProject(true)} onOpenSettings={()=>openSettingsModule('services')} onOpenAiTools={()=>navigation.go({...globalPage('ai'),projectFilter:currentProjectRoute?.projectId})} onOpenTerminalRequest={openTerminalRequest} resolvedTheme={resolvedTheme} onOpenProjectGitTasks={()=>setProjectGitTaskDrawerOpen(true)} onRefreshProjectGitTasks={refreshProjectGitTaskLogs} onOpenProjectWindow={openProjectWindow} onTitlebarProjectLocationChange={handleTitlebarProjectLocationChange} workspaceNavigation workspaceRoute={currentProjectRoute} workspaceArchived={directoryArchived.current} workspaceVisible={projectVisible} onWorkspaceNavigate={navigation.go} onWorkspaceOpenProject={navigation.openProject} onOpenCodexSession={openManagedTaskCodexConversation} /></WorkspaceVisibilityProvider></div>
+          {renderGlobalPage()}
+          {aiVisited || aiVisible ? <div hidden={!aiVisible}><div className="workspace-page-heading"><Typography.Title level={2}>AI 工作台</Typography.Title><Space wrap><Select aria-label="筛选 AI 项目" allowClear placeholder="全部项目" value={aiRoute.projectFilter} style={{minWidth:180}} options={projects.filter(project=>aiShowArchivedProjects||!project.archivedAt).map(project=>({value:project.id,label:project.archivedAt?`${project.name}（已归档）`:project.name}))} onChange={projectFilter=>navigation.go({...aiRoute,projectFilter,entityId:undefined})} /><Checkbox checked={aiShowArchivedProjects} onChange={event=>setAiShowArchivedProjects(event.target.checked)}>显示已归档项目</Checkbox><Select aria-label="筛选 AI 工具" value={aiToolFilter} onChange={setAiToolFilter} options={[{value:'',label:'全部工具'},{value:'codex',label:'Codex'},{value:'cursor',label:'Cursor'}]} /><Button onClick={()=>navigation.go(globalPage('settings','ai-accounts'))}>账号与额度</Button><Button onClick={()=>navigation.go(globalPage('ai','assistant'))}>AI 助手</Button>{navigation.origin?<Button onClick={navigation.returnToOrigin}>返回来源</Button>:null}</Space></div>
+            {aiToolFilter==='cursor'&&aiRoute.page==='sessions'?<Alert type="info" showIcon message="Cursor 不读取历史会话" description="可在运行动态和工作目录中查看现有 Agent、Git 提醒和项目关联。"/>:null}
+            <CodexSessionManagerPanel embedded workspaceView={aiRoute.page as 'activity'|'sessions'|'directories'} projectFilter={aiRoute.projectFilter} toolFilter={aiToolFilter} showArchivedProjects={aiShowArchivedProjects} focusSessionId={aiRoute.entityId||codexWorkspaceTarget?.focusSessionId} focusAlert={codexWorkspaceTarget?.focusAlert} usesCustomTitleBar={false} onBack={navigation.back} onFocusSessionHandled={()=>setCodexWorkspaceTarget(null)} onOpenForgeProject={navigation.openProject} onOpenDirectoryTerminal={cwd=>openTerminalRequest({cwd,title:cwd.split('/').pop(),reuseKey:`ai:${cwd}`})} />
+          </div> : null}
+        </>}
+      </WorkspaceShell>
+      <CreateProjectModal open={creatingProject} onClose={()=>setCreatingProject(false)} onCreated={()=>{const id=useForgeDeskStore.getState().selectedProjectId;if(id)navigation.openProject(id);else navigation.go(globalPage('projects'))}} />
+      <Drawer title="远程终端" open={terminalRemoteDrawerOpen} onClose={()=>setTerminalRemoteDrawerOpen(false)} width={380}><TerminalRemoteShortcuts onOpenTerminalRequest={request=>{setTerminalRemoteDrawerOpen(false);openTerminalRequest(request)}} /></Drawer>
+      {configurationDrawer}{quickBuildDrawer}{systemLogDrawer}{projectGitTaskDrawer}{appStatusBar}<ReleasePublishTaskDock />
+    </div>
   }
 
   if (activeKey === 'ai-chat') {
     return (
       <>
-        <AppTitleBar appMode={appMode} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
+        <AppTitleBar appMode={appMode} breadcrumbs={titlebarBreadcrumbs} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
         {appUpdateBanner}
         {appChromeControlsFallback}
         <AiChatPanel
@@ -22894,20 +23570,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
           onOpenAiSettings={() => openSettingsModule('ai')}
         />
         {systemLogDrawer}
-        {projectGitTaskDrawer}
-        {appStatusBar}
-      </>
-    )
-  }
-
-  if (activeKey === 'codex-sessions') {
-    return (
-      <>
-        <AppTitleBar appMode={appMode} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
-        {appUpdateBanner}
-        {appChromeControlsFallback}
-        <CodexSessionManagerPanel backLabel={codexSessionBackKey === 'tasks' ? '返回任务' : '返回总览'} focusAlert={codexMonitorFocusAlert} focusSessionId={pendingCodexSessionId} onFocusSessionHandled={() => setPendingCodexSessionId('')} usesCustomTitleBar={usesCustomTitleBar} onBack={() => setActiveKey(codexSessionBackKey)} onOpenForgeProject={openForgeProjectFromCodex} />
-        {systemLogDrawer}
+        {configurationDrawer}{quickBuildDrawer}
         {projectGitTaskDrawer}
         {appStatusBar}
       </>
@@ -22917,7 +23580,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   if (activeKey === 'terminal') {
     return (
       <>
-        <AppTitleBar appMode={appMode} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
+        <AppTitleBar appMode={appMode} breadcrumbs={titlebarBreadcrumbs} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
         {appUpdateBanner}
         {appChromeControlsFallback}
         <Layout className={`terminal-mode-shell${usesCustomTitleBar ? ' terminal-mode-shell-with-titlebar' : ''}`}>
@@ -22960,42 +23623,106 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
           />
         </Drawer>
         {systemLogDrawer}
+        {configurationDrawer}{quickBuildDrawer}
         {projectGitTaskDrawer}
         {appStatusBar}
       </>
     )
   }
 
+  if (projectWindowId) {
+    return (
+      <>
+        <AppTitleBar
+          appMode="full"
+          breadcrumbs={titlebarBreadcrumbs}
+          onAppModeChange={() => undefined}
+          onOpenCodex={() => undefined}
+          onOpenCodexMonitor={() => undefined}
+          onOpenForgeProject={() => undefined}
+          showAppModeSwitcher={false}
+          showCodexStatus={false}
+        />
+        <Layout className={`project-window-shell${usesCustomTitleBar ? ' project-window-shell-with-titlebar' : ''}`}>
+          <Layout.Content className="content project-window-content">
+            {loadingWorkspace ? (
+              <div className="loading-panel">
+                <Spin />
+              </div>
+            ) : (
+              <ProjectOverview
+                mode="full"
+                projectWindow
+                sidebarCollapsed
+                focusProjectId={projectWindowId}
+                onCreateProject={() => message.info('请在主窗口创建项目')}
+                onOpenSettings={() => message.info('项目窗口只保留项目功能，通用设置请在主窗口打开')}
+                onOpenAiTools={() => message.info('AI 工具请在主窗口打开')}
+                onOpenTerminalRequest={openTerminalRequest}
+                resolvedTheme={resolvedTheme}
+                onOpenProjectGitTasks={() => message.info('任务日志请在主窗口打开')}
+                onRefreshProjectGitTasks={refreshProjectGitTaskLogs}
+                onOpenProjectWindow={openProjectWindow}
+                onTitlebarProjectLocationChange={handleTitlebarProjectLocationChange}
+              />
+            )}
+          </Layout.Content>
+        </Layout>
+      </>
+    )
+  }
+
   return (
     <>
-      <AppTitleBar appMode={appMode} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
+      <AppTitleBar appMode={appMode} breadcrumbs={titlebarBreadcrumbs} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
       {appUpdateBanner}
       <Layout className={`app-shell${usesCustomTitleBar ? ' app-shell-with-titlebar' : ''}${isSimpleMode ? ' app-shell-simple' : ''}`}>
         {appChromeControlsFallback}
-        <Layout.Sider width={236} theme={resolvedTheme} className="sidebar">
+        <Layout.Sider
+          width={activeKey === 'settings' ? 292 : 236}
+          collapsedWidth={72}
+          theme={resolvedTheme}
+          className={`sidebar${activeKey === 'settings' ? ' settings-sidebar' : ''}`}
+          collapsible
+          collapsed={sidebarCollapsed}
+          onCollapse={setSidebarCollapsed}
+          trigger={
+            <Tooltip title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} placement="right">
+              <span className="sidebar-collapse-trigger" aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}>
+                {sidebarCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              </span>
+            </Tooltip>
+          }
+        >
           <div className="sidebar-inner">
-            <div className="brand">
-              <div className="brand-mark">
-                <img src={forgedeskLogoUrl} alt="ForgeDesk" />
-              </div>
-              <div className="brand-copy">
-                <div className="brand-heading">
-                  <Typography.Title level={4}>ForgeDesk</Typography.Title>
+            {activeKey === 'settings' ? (
+              <SettingsSidebar activeModule={settingsActiveModule} onSelectModule={setSettingsActiveModule} onBack={closeSettings} />
+            ) : (
+              <>
+                <div className="brand">
+                  <div className="brand-mark">
+                    <img src={forgedeskLogoUrl} alt="ForgeDesk" />
+                  </div>
+                  <div className="brand-copy">
+                    <div className="brand-heading">
+                      <Typography.Title level={4}>ForgeDesk</Typography.Title>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
-            <Menu className="sidebar-nav" mode="inline" selectedKeys={activeKeyInFooter ? [] : [activeKey]} items={menuItems} onClick={({ key }) => openNavigationKey(key as AppNavigationKey)} />
-            {footerMenuItems.length > 0 ? (
-              <div className="sidebar-footer">
-                <Menu
-                  className="sidebar-footer-menu"
-                  mode="inline"
-                  selectedKeys={activeKeyInFooter ? [activeKey] : []}
-                  items={footerMenuItems}
-                  onClick={({ key }) => openNavigationKey(key as AppNavigationKey)}
-                />
-              </div>
-            ) : null}
+                <Menu className="sidebar-nav" mode="inline" selectedKeys={activeKeyInFooter ? [] : [activeKey]} items={menuItems} onClick={({ key }) => openNavigationKey(key as AppNavigationKey)} />
+                {footerMenuItems.length > 0 ? (
+                  <div className="sidebar-footer">
+                    <Menu
+                      className="sidebar-footer-menu"
+                      mode="inline"
+                      selectedKeys={activeKeyInFooter ? [activeKey] : []}
+                      items={footerMenuItems}
+                      onClick={({ key }) => openNavigationKey(key as AppNavigationKey)}
+                    />
+                  </div>
+                ) : null}
+              </>
+            )}
           </div>
         </Layout.Sider>
         <Layout className="app-main">
@@ -23006,8 +23733,13 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
               </div>
             )}
             {!loadingWorkspace && activeKey === 'settings' && (
+              <Alert type="info" message="当前为兼容布局" action={<Button onClick={()=>changeLayout(true)}>返回新版分层目录</Button>} />
+            )}
+            {!loadingWorkspace && activeKey === 'settings' && (
               <SettingsPanel
-                initialModule={settingsInitialModule}
+                activeModule={settingsActiveModule}
+                onActiveModuleChange={setSettingsActiveModule}
+                onBack={closeSettings}
                 themePreference={themePreference}
                 resolvedTheme={resolvedTheme}
                 onThemePreferenceChange={onThemePreferenceChange}
@@ -23030,7 +23762,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
             {!loadingWorkspace && activeKey === 'data-sources' && <DataSourcePanel />}
             {!loadingWorkspace && activeKey === 'docker' && <DockerPanel onOpenTerminalRequest={openGlobalTerminalRequest} />}
             {!loadingWorkspace && activeKey === 'docs' && <OaDocsPanel onOpenSettings={() => openSettingsModule('oa')} />}
-            {!loadingWorkspace && activeKey === 'tasks' && <TaskListPanel onOpenCodexSession={openManagedTaskCodexConversation} />}
+            {!loadingWorkspace && activeKey === 'tasks' && <TaskListPanel />}
             {!loadingWorkspace && activeKey === 'tools' && <ToolsPanel />}
             {!loadingWorkspace && activeKey === 'system-monitor' && <SystemMonitorPanel onBack={() => setActiveKey('overview')} />}
             {!loadingWorkspace && activeKey === 'system-info' && <SystemInfoPanel onBack={() => setActiveKey('overview')} />}
@@ -23046,18 +23778,23 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
             {!loadingWorkspace && activeKey === 'projects' && (
               <ProjectOverview
                 mode={appMode}
-                focusProjectId={selectedProjectId}
+                sidebarCollapsed={sidebarCollapsed}
+                focusProjectId={null}
                 onCreateProject={() => setCreatingProject(true)}
-                onOpenSettings={() => openSettingsModule('overview')}
+                onOpenSettings={() => openNavigationKey('settings')}
                 onOpenAiTools={() => setActiveKey('ai-tools')}
                 onOpenTerminalRequest={openTerminalRequest}
                 resolvedTheme={resolvedTheme}
                 onOpenProjectGitTasks={() => setProjectGitTaskDrawerOpen(true)}
                 onRefreshProjectGitTasks={refreshProjectGitTaskLogs}
+                onOpenProjectWindow={openProjectWindow}
+                onTitlebarProjectLocationChange={handleTitlebarProjectLocationChange}
               />
             )}
             {!loadingWorkspace && activeKey === 'ai-tools' && (
               <AiToolsPanel
+                codexWorkspaceTarget={codexWorkspaceTarget}
+                onCodexWorkspaceTargetHandled={() => setCodexWorkspaceTarget(null)}
                 projectId={selectedProjectId}
                 projectPath={projects.find((project) => project.id === selectedProjectId)?.workspacePath ?? ''}
                 onOpenTerminal={() => setActiveKey('terminal')}
@@ -23067,6 +23804,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
           </Layout.Content>
         </Layout>
         {systemLogDrawer}
+        {configurationDrawer}{quickBuildDrawer}
         {projectGitTaskDrawer}
         {appStatusBar}
         <ReleasePublishTaskDock />

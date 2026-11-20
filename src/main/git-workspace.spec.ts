@@ -10,7 +10,9 @@ import {
   buildGitMergeBaseArgs,
   buildGitMergeTreeArgs,
   buildGitPushArgs,
+  buildGitPullArgs,
   buildGitPushOperationArgs,
+  describeGitPushOperation,
   buildGitPushTagArgs,
   buildGitPushTagsArgs,
   buildGitPushTargetCommitCountArgs,
@@ -25,6 +27,11 @@ import {
 } from './git-workspace.js'
 
 describe('git workspace operations', () => {
+  it('only fast-forwards pulls and rejects option injection',()=>{
+    assert.deepEqual(buildGitPullArgs({remote:'origin',branch:'main'}),['pull','--ff-only','--','origin','main'])
+    for(const remote of ['--upload-pack=evil','host;cmd'])assert.throws(()=>buildGitPullArgs({remote,branch:'main'}))
+    for(const branch of ['-evil','main:other','../main','main;cmd'])assert.throws(()=>buildGitPullArgs({remote:'origin',branch}))
+  })
   it('builds safe git add args', () => {
     assert.deepEqual(buildGitAddArgs({ mode: 'all', paths: [] }), ['add', '--all'])
     assert.deepEqual(buildGitAddArgs({ mode: 'paths', paths: ['src/main/index.ts'] }), ['add', '--', 'src/main/index.ts'])
@@ -48,9 +55,21 @@ describe('git workspace operations', () => {
       ['push', 'origin', 'main'],
       ['push', 'backup', 'main']
     ])
+    assert.deepEqual(buildGitPushOperationArgs({ remote: 'origin', branch: 'feature/a', targetBranch: 'release/a' }), [
+      ['push', 'origin', 'feature/a:refs/heads/release/a']
+    ])
     assert.deepEqual(buildGitPushOperationArgs({ remote: 'origin', branch: 'main', tagNames: ['v2.3.0', 'v2.3.0'] }), [
       ['push', 'origin', 'main', 'refs/tags/v2.3.0']
     ])
+    assert.deepEqual(buildGitPushOperationArgs({ mode: 'all-local-refs', remotes: ['origin', 'backup'] }), [
+      ['push', 'origin', '--all'],
+      ['push', 'origin', '--tags'],
+      ['push', 'backup', '--all'],
+      ['push', 'backup', '--tags']
+    ])
+    assert.equal(describeGitPushOperation(['push', 'origin', '--all']), 'all-local-branches')
+    assert.equal(describeGitPushOperation(['push', 'origin', '--tags']), 'all-local-tags')
+    assert.equal(describeGitPushOperation(['push', 'origin', 'main']), 'branch')
     assert.deepEqual(buildGitPushTagArgs({ remoteName: 'origin', tagName: 'v2.3.0' }), ['push', 'origin', 'refs/tags/v2.3.0'])
     assert.deepEqual(buildGitPushTagsArgs({ remoteName: 'origin', tagNames: ['v2.3.0', 'v2.4.0', 'v2.3.0'] }), ['push', 'origin', 'refs/tags/v2.3.0', 'refs/tags/v2.4.0'])
     assert.deepEqual(buildGitFetchRemoteArgs('origin'), ['fetch', 'origin', '--prune', '--tags'])
@@ -63,7 +82,10 @@ describe('git workspace operations', () => {
     assert.throws(() => buildGitPushTagsArgs({ remoteName: 'origin', tagNames: [] }), /至少一个 Tag/)
     assert.throws(() => buildGitFetchRemoteArgs('bad/name'), /远端名称/)
     assert.throws(() => buildGitPushArgs({ remote: 'origin', branch: 'main', tagNames: ['v2.3.0;rm'] }), /不支持的版本 Tag/)
+    assert.throws(() => buildGitPushArgs({ remote: 'origin', branch: 'main', targetBranch: 'release bad' }), /不支持的目标分支/)
+    assert.throws(() => buildGitPushArgs({ remote: 'origin', branch: 'main', targetBranch: 'release:overwrite' }), /不支持的目标分支/)
     assert.throws(() => buildGitPushOperationArgs({ remotes: [], branch: 'main' }), /请选择要推送的远端/)
+    assert.throws(() => buildGitPushOperationArgs({ mode: 'all-local-refs', remotes: [] }), /请选择要推送的远端/)
     assert.throws(() => buildGitMergeArgs({ source: 'main;rm' }), /不支持的分支/)
   })
 

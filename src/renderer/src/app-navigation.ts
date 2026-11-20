@@ -13,7 +13,6 @@ export type AppNavigationKey =
   | 'tools'
   | 'system-monitor'
   | 'system-info'
-  | 'codex-sessions'
   | 'ai-chat'
   | 'terminal'
   | 'settings'
@@ -45,7 +44,7 @@ export const APP_NAVIGATION_ITEMS: AppNavigationItem[] = [
   { key: 'overview', label: '总览', section: 'home' },
   { key: 'market-news', label: '资讯', section: 'home' },
   { key: 'settings', label: '设置', section: 'system' },
-  { key: 'tasks', label: '待办与安排', section: 'life' },
+  { key: 'tasks', label: '任务', section: 'work' },
   { key: 'docs', label: '资料与文档', section: 'study' },
   { key: 'projects', label: '项目', section: 'work' },
   { key: 'ai-tools', label: 'AI 工具', section: 'work' },
@@ -55,17 +54,21 @@ export const APP_NAVIGATION_ITEMS: AppNavigationItem[] = [
   { key: 'tools', label: '工具', section: 'work' },
   { key: 'system-monitor', label: '电脑监控', section: 'computer' },
   { key: 'system-info', label: '系统信息', section: 'computer' },
-  { key: 'codex-sessions', label: 'Codex 会话', section: 'computer' },
   { key: 'ai-chat', label: 'AI 对话', section: 'computer' },
   { key: 'terminal', label: '命令行', section: 'computer' }
 ]
 
 export function getNavigationItemsForMode(mode: AppMode): AppNavigationItem[] {
   if (mode === 'simple') {
-    return APP_NAVIGATION_ITEMS.filter((item) => item.key === 'projects' || item.key === 'ai-tools')
+    return APP_NAVIGATION_ITEMS.filter((item) => (
+      item.key === 'projects'
+      || item.key === 'ai-tools'
+      || item.key === 'tasks'
+      || item.key === 'settings'
+    ))
   }
 
-  return APP_NAVIGATION_ITEMS
+  return APP_NAVIGATION_ITEMS.filter(item => item.key !== 'overview')
 }
 
 export function getNavigationSectionsForMode(mode: AppMode): AppNavigationSection[] {
