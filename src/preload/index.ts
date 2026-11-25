@@ -1,5 +1,5 @@
 import type { RailwayOAuthLoginInput } from '../shared/railway-oauth'
-import type { SystemCleanupStartInput, SystemCleanupTrashInput } from '../shared/system-cleanup'
+import type { SystemCleanupStartInput, SystemCleanupTrashInput, SystemCleanupBulkTrashInput } from '../shared/system-cleanup'
 import type { CockpitImportInput } from '../shared/cockpit-import'
 import type { ServiceHealthCheckScope } from '../shared/service-health'
 import { contextBridge, ipcRenderer } from 'electron'
@@ -11,11 +11,16 @@ function invokeGitIpc<T>(channel: string, ...args: unknown[]): Promise<T> {
 }
 
 contextBridge.exposeInMainWorld('forgeDesk', {
+  listDirectoryUsageVolumes: () => ipcRenderer.invoke('directory-usage:volumes'),
+  browseDirectoryUsage: (input: { path: string; refresh?: boolean }) => ipcRenderer.invoke('directory-usage:browse', input),
+  getDirectoryUsageSnapshot: () => ipcRenderer.invoke('directory-usage:snapshot'),
+  cancelDirectoryUsage: () => ipcRenderer.invoke('directory-usage:cancel'),
   getSystemCleanupSnapshot: () => ipcRenderer.invoke('tools:system-cleanup:snapshot'),
   startSystemCleanup: (input: SystemCleanupStartInput) => ipcRenderer.invoke('tools:system-cleanup:start', input),
   analyzeSystemCleanup: () => ipcRenderer.invoke('tools:system-cleanup:analyze'),
   cancelSystemCleanup: () => ipcRenderer.invoke('tools:system-cleanup:cancel'),
   trashSystemCleanupFile: (input: SystemCleanupTrashInput) => ipcRenderer.invoke('tools:system-cleanup:trash', input),
+  trashSystemCleanupFiles: (input: SystemCleanupBulkTrashInput) => ipcRenderer.invoke('tools:system-cleanup:trash-bulk', input),
   readProjectDirectorySummaries: (input: { projectIds: string[] }) => ipcRenderer.invoke('project:directory:summaries', input),
   readProjectOperations: (projectId: string) => ipcRenderer.invoke('project:operations:read', projectId),
   refreshProjectOperations: (input: { projectId: string; force?: boolean }) => ipcRenderer.invoke('project:operations:refresh', input),

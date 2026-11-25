@@ -1,6 +1,9 @@
 import { readProjectDirectorySummaries } from './project-directory-summaries'
 import { SystemCleanupService } from './system-cleanup'
-import type { SystemCleanupStartInput, SystemCleanupTrashInput } from '../shared/system-cleanup'
+import { DirectoryUsageService } from './directory-usage'
+import { readDiskVolumes } from './system-monitoring'
+import { appBundleFromExecutable } from './system-cleanup-apps'
+import type { SystemCleanupStartInput, SystemCleanupTrashInput, SystemCleanupBulkTrashInput } from '../shared/system-cleanup'
 import { migrateProjectServiceOwnership } from './project-service-ownership.js'
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Notification, powerMonitor, safeStorage, shell, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import { RailwayOAuthManager, getRailwayOAuthManager } from './railway-oauth'
@@ -8952,10 +8955,40 @@ ipcMain.handle('tools:rsa-private-keys:delete', async (_event, id: string): Prom
 })
 
 const systemCleanupServices = new Map<number, SystemCleanupService>()
+const directoryUsageServices = new Map<number, DirectoryUsageService>()
+function directoryUsageFor(event: IpcMainInvokeEvent): DirectoryUsageService {
+  let service = directoryUsageServices.get(event.sender.id)
+  if (!service) {
+    service = new DirectoryUsageService()
+    const id = event.sender.id
+    directoryUsageServices.set(id, service)
+    event.sender.once('destroyed', () => { directoryUsageServices.get(id)?.cancel(); directoryUsageServices.delete(id) })
+  }
+  return service
+}
+ipcMain.handle('directory-usage:volumes', async () => {
+  const result = await readDiskVolumes({ includeAll: true })
+  if (process.platform !== 'win32') return { ...result, homePath: homedir() }
+  const volumes = []
+  const { statfs } = await import('node:fs/promises')
+  for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const mount = `${letter}:\\`
+    try {
+      const info = await statfs(mount)
+      const totalBytes = info.blocks * info.bsize, availableBytes = info.bavail * info.bsize
+      volumes.push({ mount, filesystem: mount, totalBytes, availableBytes, usedBytes: totalBytes - availableBytes, usagePercent: totalBytes ? (totalBytes - availableBytes) / totalBytes * 100 : 0 })
+    } catch { /* Unmounted drive letter. */ }
+  }
+  return { volumes, homePath: homedir(), error: '' }
+})
+ipcMain.handle('directory-usage:browse', (event, input: { path: string; refresh?: boolean }) => directoryUsageFor(event).browse(input))
+ipcMain.handle('directory-usage:snapshot', event => directoryUsageFor(event).getSnapshot())
+ipcMain.handle('directory-usage:cancel', event => directoryUsageFor(event).cancel())
 function systemCleanupFor(event: IpcMainInvokeEvent): SystemCleanupService {
   let service = systemCleanupServices.get(event.sender.id)
   if (!service) {
-    service = new SystemCleanupService([app.getPath('userData')])
+    const currentApp = appBundleFromExecutable(process.execPath)
+    service = new SystemCleanupService([app.getPath('userData'), ...(currentApp ? [currentApp] : [])])
     const senderId = event.sender.id
     systemCleanupServices.set(senderId, service)
     event.sender.once('destroyed', () => {
@@ -8967,12 +9000,12 @@ function systemCleanupFor(event: IpcMainInvokeEvent): SystemCleanupService {
 }
 
 async function analyzeSystemCleanup(service: SystemCleanupService): Promise<void> {
-  await service.analyze(async messages => {
+  await service.analyze(async (messages, outputSchema) => {
     const codexHome = await resolveCodexHome(app.getPath('userData'))
     return requestAiText({
       settings: { enabled: true, provider: 'codex-cli', model: '', apiKey: '', baseUrl: '', temperature: 0.2 },
       localEnvironment: { ...process.env, CODEX_HOME: codexHome },
-      messages
+      messages, outputSchema
     })
   })
 }
@@ -8997,12 +9030,27 @@ ipcMain.handle('tools:system-cleanup:trash', async (event, input: SystemCleanupT
     if (!parent || parent.isDestroyed()) throw new Error('清理窗口已关闭')
     const result = await dialog.showMessageBox(parent, {
       type: 'warning', title: '确认清理这个文件', message: `将 ${basename(file.path)} 移到废纸篓？`,
-      detail: `完整路径：${file.path}\n大小：${(file.sizeBytes / 1024 ** 2).toFixed(1)} MB\n修改时间：${file.modifiedAt}\n\n分析建议：${file.reason}\n\n请确认文件用途。此操作仅处理这一个文件，可从系统废纸篓恢复；清空废纸篓后才会释放空间。`,
+      detail: `完整路径：${file.path}\n大小：${(file.sizeBytes / 1024 ** 2).toFixed(1)} MB\n修改时间：${file.modifiedAt}\n${file.application ? `类型：整个 .app 应用包，包含 ${file.application.fileCount} 个文件，整体移到废纸篓。\n` : ''}\n用途：${file.analysis?.purpose}\n删除影响：${file.analysis?.impact}\n恢复条件：${file.analysis?.recovery}\n建议：${file.reason}\n\n请确认文件用途。此操作仅处理这一项，可从系统废纸篓恢复；清空废纸篓后才会释放空间。`,
       buttons: ['取消，保留文件', '确认移到废纸篓'], defaultId: 0, cancelId: 0, noLink: true
     })
     return result.response === 1
   }, path => shell.trashItem(path))
   return { cancelled: !trashed, snapshot: service.getSnapshot() }
+})
+
+ipcMain.handle('tools:system-cleanup:trash-bulk', async (event, input: SystemCleanupBulkTrashInput) => {
+  return systemCleanupFor(event).trashBulk(input, async files => {
+    const parent = BrowserWindow.fromWebContents(event.sender)
+    if (!parent || parent.isDestroyed()) throw new Error('清理窗口已关闭')
+    const bytes = files.reduce((total, file) => total + file.sizeBytes, 0)
+    const preview = files.slice(0, 6).map((file, index) => `${index + 1}. ${file.path}\n${file.application ? '整个应用包 · ' : ''}${(file.sizeBytes / 1024 ** 2).toFixed(1)} MB · ${file.reason.slice(0, 180)}`).join('\n\n')
+    const result = await dialog.showMessageBox(parent, {
+      type: 'warning', title: '确认一键清理', message: `将 ${files.length} 个可清理项移到废纸篓？`,
+      detail: `总大小：${(bytes / 1024 ** 2).toFixed(1)} MB\n范围：当前搜索结果中，AI 已完整分析并标记“可考虑清理”的全部文件，包含其他分页。建议保留、需核对和未完成分析的文件均不包含。\n\n请确认这些文件的清理前提已满足：\n\n${preview}${files.length > 6 ? `\n\n另有 ${files.length - 6} 项，完整清单请在应用中核对。` : ''}\n\n确认一次后批量执行，不再逐个弹窗。文件可从废纸篓恢复，清空废纸篓后才会释放空间。`,
+      buttons: ['取消，保留文件', `确认清理 ${files.length} 项`], defaultId: 0, cancelId: 0, noLink: true
+    })
+    return result.response === 1
+  }, path => shell.trashItem(path))
 })
 
 ipcMain.handle('tools:cli-environment:inspect', async (): Promise<CliEnvironmentSnapshot> => inspectCliEnvironment())

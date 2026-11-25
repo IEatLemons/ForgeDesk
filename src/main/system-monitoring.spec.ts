@@ -7,6 +7,7 @@ import {
   parseMacOsMemoryInfo,
   parseClashConfig,
   parseDfOutput,
+  readDiskVolumes,
   parseNetstatRouteOutput,
   parseRouteOutput,
   parseScutilProxyOutput,
@@ -25,6 +26,15 @@ const appContext: SystemMonitorAppContext = {
 }
 
 describe('system monitoring', () => {
+  it('keeps small and network mounts with spaces when browsing all volumes', async () => {
+    const output = `Filesystem 1024-blocks Used Available Capacity Mounted on
+/dev/disk9s1 524288 1024 523264 1% /Volumes/USB Drive
+server:/Team Files 2048000 1024000 1024000 50% /Volumes/Team Files
+`
+    const result = await readDiskVolumes({ includeAll: true, currentPlatform: 'darwin', execFileRunner: (_file, _args, callback) => { callback(null, output, '') } })
+    assert.deepEqual(result.volumes.map(volume => volume.mount), ['/Volumes/USB Drive', '/Volumes/Team Files'])
+    assert.equal(result.volumes[1].filesystem, 'server:/Team Files')
+  })
   it('parses df output into disk volumes', () => {
     const volumes = parseDfOutput(`Filesystem 1024-blocks Used Available Capacity Mounted on
 /dev/disk3s5 976490576 512000 900000000 1% /
