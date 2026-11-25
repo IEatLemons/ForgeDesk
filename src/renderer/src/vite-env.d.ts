@@ -2873,6 +2873,16 @@ type MarketDataSnapshot = {
 
 interface Window {
   forgeDesk: import('../../shared/project-directory').ProjectDirectoryApi & { onTaskFocus: (listener: (id: string) => void) => () => void } & import('../../shared/task-workspace').TaskWorkspaceApi & import('../../shared/project-operations').ProjectOperationsApi & {
+    getSystemCleanupSnapshot: () => Promise<import('../../shared/system-cleanup').SystemCleanupSnapshot>
+    listDirectoryUsageVolumes: () => Promise<import('../../shared/directory-usage').DirectoryUsageVolumes>
+    browseDirectoryUsage: (input: { path: string; refresh?: boolean }) => Promise<import('../../shared/directory-usage').DirectoryUsageSnapshot>
+    getDirectoryUsageSnapshot: () => Promise<import('../../shared/directory-usage').DirectoryUsageSnapshot>
+    cancelDirectoryUsage: () => Promise<void>
+    startSystemCleanup: (input: import('../../shared/system-cleanup').SystemCleanupStartInput) => Promise<import('../../shared/system-cleanup').SystemCleanupSnapshot>
+    analyzeSystemCleanup: () => Promise<import('../../shared/system-cleanup').SystemCleanupSnapshot>
+    cancelSystemCleanup: () => Promise<void>
+    trashSystemCleanupFile: (input: import('../../shared/system-cleanup').SystemCleanupTrashInput) => Promise<import('../../shared/system-cleanup').SystemCleanupTrashResult>
+    trashSystemCleanupFiles: (input: import('../../shared/system-cleanup').SystemCleanupBulkTrashInput) => Promise<import('../../shared/system-cleanup').SystemCleanupBulkTrashResult>
     listProjects: () => Promise<WorkspaceSnapshot>
     setProjectArchived: (input: { id: string; archived: boolean }) => Promise<WorkspaceSnapshot>
     onWorkspaceUpdated: (listener:(snapshot:WorkspaceSnapshot)=>void)=>()=>void

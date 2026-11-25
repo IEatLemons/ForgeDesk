@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import {
   findLocalAiCommand,
   formatLocalAiFailure,
@@ -28,6 +30,8 @@ describe('ai runtime', () => {
         'codex',
         '/Applications/Codex.app/Contents/Resources/codex',
         '/Applications/ChatGPT.app/Contents/Resources/codex',
+        '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+        '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
         join(homedir(), 'Applications/Codex.app/Contents/Resources/codex'),
         join(homedir(), 'Applications/ChatGPT.app/Contents/Resources/codex')
       ]
@@ -122,5 +126,17 @@ describe('ai runtime', () => {
     assert.match(detail, /无法写入本机状态目录/)
     assert.match(detail, /readonly database/)
     assert.doesNotMatch(detail, /secret prompt/)
+  })
+
+  it('closes piped stdin and reads schema-constrained final output instead of the stdout transcript', async () => {
+    if (process.platform === 'win32') return
+    const directory = await mkdtemp(join(tmpdir(), 'forgedesk-fake-codex-'))
+    const executable = join(directory, 'codex')
+    try {
+      await writeFile(executable, `#!${process.execPath}\nconst fs = require('node:fs');\nprocess.stdin.resume();\nprocess.stdin.on('end', () => {\n const args = process.argv.slice(2);\n const schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));\n fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify({ok: schema.type === 'object'}));\n console.log('user prompt, tool logs and other non-JSON transcript');\n});\n`)
+      await chmod(executable, 0o700)
+      const output = await requestAiText({ settings: codexSettings, messages: [{ role: 'user', content: 'analyze' }], localEnvironment: { ...process.env, PATH: directory }, outputSchema: { type: 'object' } })
+      assert.deepEqual(JSON.parse(output), { ok: true })
+    } finally { await rm(directory, { recursive: true, force: true }) }
   })
 })

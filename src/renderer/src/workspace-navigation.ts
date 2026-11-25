@@ -23,7 +23,7 @@ export const TOOL_DIRECTORY: DirectoryItem[] = [
   { key: 'development', label: '开发辅助', children: [{ key: 'env-diff', label: '环境变量对比' }, { key: 'terminal', label: '通用终端' }] },
   { key: 'data', label: '数据处理', children: [{ key: 'excel', label: 'Excel / 月度绩效' }] },
   { key: 'reading', label: '资料资讯', children: [{ key: 'docs', label: '文档与资料' }, { key: 'news', label: '市场资讯' }] },
-  { key: 'diagnostics', label: '本机诊断', children: [{ key: 'system-monitor', label: '电脑监控' }, { key: 'system-info', label: '系统信息' }, { key: 'cli-environment', label: '命令行环境' }] }
+  { key: 'diagnostics', label: '本机诊断', children: [{ key: 'system-monitor', label: '电脑监控' }, { key: 'system-cleanup', label: '系统清理' }, { key: 'system-info', label: '系统信息' }, { key: 'cli-environment', label: '命令行环境' }] }
 ]
 export const SETTINGS_DIRECTORY: DirectoryItem[] = [
   { key: 'display', label: '界面与系统', children: [{ key: 'appearance', label: '外观' }, { key: 'menu-bar', label: '菜单栏整理' }, { key: 'log-refresh', label: 'Git 刷新设置' }] },

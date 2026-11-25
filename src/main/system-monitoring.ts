@@ -861,18 +861,14 @@ export function parseDfOutput(output: string): SystemMonitorDiskVolume[] {
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line): SystemMonitorDiskVolume | null => {
-      const columns = line.split(/\s+/)
-
-      if (columns.length < 6) {
-        return null
-      }
-
-      const filesystem = columns.slice(0, columns.length - 5).join(' ')
-      const totalKilobytes = toFiniteNumber(columns[columns.length - 5])
-      const usedKilobytes = toFiniteNumber(columns[columns.length - 4])
-      const availableKilobytes = toFiniteNumber(columns[columns.length - 3])
-      const capacityPercent = parseCapacityPercent(columns[columns.length - 2])
-      const mount = columns[columns.length - 1]
+      const columns = line.match(/^(.*?)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/)
+      if (!columns) return null
+      const filesystem = columns[1]
+      const totalKilobytes = toFiniteNumber(columns[2])
+      const usedKilobytes = toFiniteNumber(columns[3])
+      const availableKilobytes = toFiniteNumber(columns[4])
+      const capacityPercent = parseCapacityPercent(columns[5])
+      const mount = columns[6]
 
       if (!filesystem || !mount || totalKilobytes === null || usedKilobytes === null || availableKilobytes === null) {
         return null
@@ -951,7 +947,7 @@ export function normalizeDiskVolumesForDisplay(volumes: SystemMonitorDiskVolume[
 }
 
 export async function readDiskVolumes(
-  options: { execFileRunner?: ExecFileRunner; currentPlatform?: NodeJS.Platform } = {}
+  options: { execFileRunner?: ExecFileRunner; currentPlatform?: NodeJS.Platform; includeAll?: boolean } = {}
 ): Promise<DiskVolumeResult> {
   const currentPlatform = options.currentPlatform ?? platform()
 
@@ -976,7 +972,12 @@ export async function readDiskVolumes(
 
       resolve({
         error: '',
-        volumes: normalizeDiskVolumesForDisplay(parseDfOutput(String(stdout)))
+        volumes: options.includeAll ? parseDfOutput(String(stdout)).filter(volume => volume.totalBytes > 0 && (
+          volume.filesystem.startsWith('/dev/') && !isInternalMacSystemMount(volume.mount)
+          || volume.mount === '/System/Volumes/Data' || volume.mount.startsWith('/Volumes/')
+          || volume.mount.startsWith('/mnt/') || volume.mount.startsWith('/media/')
+          || volume.filesystem.includes(':') || volume.filesystem.startsWith('//')
+        )) : normalizeDiskVolumesForDisplay(parseDfOutput(String(stdout)))
       })
     })
   })

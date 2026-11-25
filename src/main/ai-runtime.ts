@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { access, mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -69,6 +69,8 @@ export function getLocalProviderCommandCandidates(provider: LocalAiProvider, env
       'codex',
       '/Applications/Codex.app/Contents/Resources/codex',
       '/Applications/ChatGPT.app/Contents/Resources/codex',
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
       join(env.HOME || '', 'Applications/Codex.app/Contents/Resources/codex'),
       join(env.HOME || '', 'Applications/ChatGPT.app/Contents/Resources/codex')
     ]
@@ -116,29 +118,39 @@ function promptFromMessages(messages: AiMessage[]): string {
   ].join('\n\n')
 }
 
-async function runLocalAi(settings: AiSettings, messages: AiMessage[], localEnvironment?: NodeJS.ProcessEnv): Promise<string> {
+async function runLocalAi(settings: AiSettings, messages: AiMessage[], localEnvironment?: NodeJS.ProcessEnv, outputSchema?: Record<string, unknown>): Promise<string> {
   const provider = settings.provider as LocalAiProvider
   const command = await findLocalAiCommand(provider, { env: localEnvironment })
   if (!command) throw new Error(provider === 'codex-cli' ? '未检测到 AI 编程助手运行环境，请先安装或打开 ChatGPT 桌面应用。' : '未检测到 Cursor Agent CLI，请先安装 cursor-agent。')
 
   const prompt = promptFromMessages(messages)
-  const args = provider === 'codex-cli'
-    // The working directory is disposable, so workspace-write keeps the model isolated
-    // while allowing Codex CLI to initialize its own runtime state.
-    ? ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--color', 'never', ...(settings.model ? ['--model', settings.model] : []), prompt]
-    : ['--print', '--output-format', 'json', ...(settings.model ? ['--model', settings.model] : []), prompt]
-
   const isolatedDirectory = await mkdtemp(join(tmpdir(), 'forgedesk-local-ai-'))
   try {
-    const { stdout } = await execFileAsync(command, args, {
+    const resultPath = join(isolatedDirectory, 'response.txt')
+    const schemaPath = join(isolatedDirectory, 'response-schema.json')
+    if (provider === 'codex-cli' && outputSchema) await writeFile(schemaPath, JSON.stringify(outputSchema), { mode: 0o600 })
+    const args = provider === 'codex-cli'
+      // Codex stdout can include a transcript. Consume its final response file instead.
+      ? ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--color', 'never', '--output-last-message', resultPath, ...(outputSchema ? ['--output-schema', schemaPath] : []), ...(settings.model ? ['--model', settings.model] : []), prompt]
+      : ['--print', '--output-format', 'json', ...(settings.model ? ['--model', settings.model] : []), prompt]
+    const execution = execFileAsync(command, args, {
       cwd: isolatedDirectory,
       timeout: 120_000,
       maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, ...localEnvironment, NO_COLOR: '1' }
     })
+    // Newer Codex versions read piped stdin even when a positional prompt exists.
+    // execFile leaves that pipe open unless explicitly ended, which stalls the turn.
+    execution.child.stdin?.end()
+    const { stdout } = await execution
     if (provider === 'cursor-cli') {
       const payload = JSON.parse(stdout) as { result?: string }
       if (payload.result?.trim()) return payload.result.trim()
+    }
+    if (provider === 'codex-cli') {
+      const finalResponse = await readFile(resultPath, 'utf8')
+      if (finalResponse.trim()) return finalResponse.trim()
+      throw new Error('Codex 没有返回最终分析结果，请重试')
     }
     if (stdout.trim()) return stdout.trim()
     throw new Error('本地 AI 没有返回内容')
@@ -155,11 +167,12 @@ export async function requestAiText(input: {
   fetchImpl?: typeof fetch
   webSearch?: boolean
   localEnvironment?: NodeJS.ProcessEnv
+  outputSchema?: Record<string, unknown>
 }): Promise<string> {
   if (!isAiSettingsConfigured(input.settings)) {
     throw new Error(isLocalAiProvider(input.settings.provider) ? '请先启用本地 AI' : '请先在公共设置里启用 AI 并填写 API Key')
   }
-  if (isLocalAiProvider(input.settings.provider)) return runLocalAi(input.settings, input.messages, input.localEnvironment)
+  if (isLocalAiProvider(input.settings.provider)) return runLocalAi(input.settings, input.messages, input.localEnvironment, input.outputSchema)
 
   const fetchImpl = input.fetchImpl ?? fetch
   const officialOpenAi = /^https:\/\/api\.openai\.com\/v1$/i.test(input.settings.baseUrl)
