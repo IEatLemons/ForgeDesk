@@ -122,6 +122,7 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const mountedRef = useRef(true)
+  const snapshotRequest = useRef(0)
 
   async function loadSnapshot(mode: 'initial' | 'manual' | 'auto' = 'manual'): Promise<void> {
     if (!window.forgeDesk) {
@@ -129,6 +130,8 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
       setLoading(false)
       return
     }
+
+    const request = ++snapshotRequest.current
 
     if (mode === 'initial') {
       setLoading(true)
@@ -139,9 +142,9 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
     }
 
     try {
-      const nextSnapshot = await window.forgeDesk.getSystemMonitorSnapshot()
+      const nextSnapshot = await window.forgeDesk.getSystemMonitorSnapshot(true)
 
-      if (!mountedRef.current) {
+      if (!mountedRef.current || request !== snapshotRequest.current) {
         return
       }
 
@@ -151,11 +154,11 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
       setHistory(nextHistory)
       setError('')
     } catch (loadError) {
-      if (mountedRef.current) {
+      if (mountedRef.current && request === snapshotRequest.current) {
         setError(getErrorMessage(loadError))
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && request === snapshotRequest.current) {
         setLoading(false)
         setRefreshing(false)
       }
@@ -197,21 +200,34 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
   const historyChartOption = useMemo(() => createHardwareHistoryChartOption(activeHardwareKey, history), [activeHardwareKey, history])
   const storageColumns: ColumnsType<SystemMonitorDiskVolume> = [
     {
-      title: '挂载点',
-      dataIndex: 'mount',
+      title: '卷宗',
       key: 'mount',
-      width: 180,
-      render: (mount) => <Typography.Text strong>{mount === '/' ? 'Macintosh HD' : mount}</Typography.Text>
+      width: 220,
+      render: (_, volume) => {
+        const name = volume.volumeName || (volume.mount === '/' && snapshot?.system.platform === 'darwin' ? 'Macintosh HD' : volume.mount)
+        return (
+          <div className="system-monitor-volume-label">
+            <Typography.Text className="table-text" strong ellipsis={{ tooltip: name }}>{name}</Typography.Text>
+            {name !== volume.mount && <Typography.Text className="table-text" type="secondary" ellipsis={{ tooltip: volume.mount }}>{volume.mount}</Typography.Text>}
+          </div>
+        )
+      }
     },
     {
-      title: '文件系统',
-      dataIndex: 'filesystem',
-      key: 'filesystem',
-      render: (filesystem) => (
-        <Typography.Text className="table-text" ellipsis={{ tooltip: filesystem }}>
-          {filesystem}
-        </Typography.Text>
-      )
+      title: '硬盘型号 / 设备',
+      key: 'deviceModel',
+      render: (_, volume) => {
+        const device = volume.deviceModel || volume.filesystem
+        return <Typography.Text className="table-text" ellipsis={{ tooltip: device }}>{device}</Typography.Text>
+      }
+    },
+    {
+      title: '温度',
+      key: 'temperatureCelsius',
+      width: 104,
+      render: (_, volume) => volume.temperatureCelsius === undefined
+        ? <Typography.Text type="secondary">未读取</Typography.Text>
+        : <Typography.Text strong>{volume.temperatureCelsius} °C</Typography.Text>
     },
     {
       title: '总容量',
@@ -315,23 +331,11 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
 
     if (activeHardwareKey === 'storage') {
       return (
-        <Space direction="vertical" size={12} className="system-monitor-detail-stack">
-          {snapshot.diskError ? <Alert type="warning" showIcon message={snapshot.diskError} /> : null}
-          <Typography.Text type="secondary">
-            {summary?.primaryDisk
-              ? `主磁盘可用 ${formatStorageBytes(summary.primaryDisk.availableBytes)}，主磁盘使用率 ${formatPercent(summary.primaryDiskUsagePercent)}${summary.highestUsageDisk && summary.highestUsageDisk !== summary.primaryDisk && summary.maxDiskUsagePercent > summary.primaryDiskUsagePercent ? `；最高卷 ${summary.highestUsageDisk.mount} ${formatPercent(summary.maxDiskUsagePercent)}` : ''}`
-              : '未读取到磁盘数据'}
-          </Typography.Text>
-          <Table
-            rowKey={(volume) => `${volume.filesystem}:${volume.mount}`}
-            size="small"
-            columns={storageColumns}
-            dataSource={snapshot.disks}
-            pagination={false}
-            scroll={{ x: 860 }}
-            locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无磁盘数据" /> }}
-          />
-        </Space>
+        <Typography.Text type="secondary">
+          {summary?.primaryDisk
+            ? `主磁盘可用 ${formatStorageBytes(summary.primaryDisk.availableBytes)}，主磁盘使用率 ${formatPercent(summary.primaryDiskUsagePercent)}`
+            : '未读取到磁盘数据'}
+        </Typography.Text>
       )
     }
 
@@ -470,6 +474,23 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
                 </div>
               )
             })}
+          </div>
+
+          <div className="system-monitor-section">
+            <div className="system-monitor-section-heading">
+              <Typography.Title level={4} className="system-monitor-title-inline"><HddOutlined /> 已挂载硬盘</Typography.Title>
+            </div>
+            {snapshot.diskError ? <Alert type="warning" showIcon message={snapshot.diskError} /> : (
+              <Table
+                rowKey={(volume) => `${volume.filesystem}:${volume.mount}`}
+                size="small"
+                columns={storageColumns}
+                dataSource={snapshot.disks}
+                pagination={false}
+                scroll={{ x: 1050 }}
+                locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已挂载硬盘" /> }}
+              />
+            )}
           </div>
 
           <div className="system-monitor-detail-grid">

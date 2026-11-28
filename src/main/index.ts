@@ -8550,7 +8550,7 @@ ipcMain.handle('overview:projects:refresh', async (): Promise<OverviewProjectRep
   return summarizeOverviewProjects(app.getPath('userData'), settings, contexts)
 })
 
-ipcMain.handle('system-monitor:snapshot', async (): Promise<SystemMonitorSnapshot> =>
+ipcMain.handle('system-monitor:snapshot', async (_event, includeDiskDetails?: boolean): Promise<SystemMonitorSnapshot> =>
   collectSystemMonitorSnapshot({
     appPath: app.getAppPath(),
     isDevelopmentBuild: !app.isPackaged,
@@ -8558,7 +8558,7 @@ ipcMain.handle('system-monitor:snapshot', async (): Promise<SystemMonitorSnapsho
     isPackaged: app.isPackaged,
     projectRoot: resolveForgeDeskProjectRoot(),
     version: app.getVersion()
-  })
+  }, { includeDiskDetails: includeDiskDetails === true })
 )
 
 ipcMain.handle('system-resource:processes:current', async () => {

@@ -84,6 +84,55 @@ map auto_home 0 0 0 100% /System/Volumes/Data/home
     assert.equal(Math.round(volumes[0].usagePercent), 54)
   })
 
+  it('reads mounted Mac disk models and SMART temperatures through APFS physical stores', async () => {
+    const dfOutput = `Filesystem 1024-blocks Used Available Capacity Mounted on
+/dev/disk3s1s1 239362496 12270072 110394652 11% /
+/dev/disk3s5 239362496 105377952 110394652 49% /System/Volumes/Data
+/dev/disk3s3 239362496 1486756 110394652 2% /Volumes/Recovery
+/dev/disk5s1 18649088 18099272 502412 98% /private/var/run/com.apple.security.cryptexd/mnt/simulator
+/dev/disk7s1 999999792 94362356 905432956 10% /Volumes/ZHITAI
+/dev/disk7s2 999999792 10000 905432956 10% /Volumes/Second volume
+/dev/disk8s1 524288 1024 523264 1% /Volumes/USB Drive
+`
+    const diskInfo: Record<string, unknown> = {
+      '/dev/disk3s1s1': { VolumeName: 'Macintosh HD', MountPoint: '/', RecoveryDeviceIdentifier: 'disk3s3', APFSPhysicalStores: [{ APFSPhysicalStore: 'disk0s2' }] },
+      '/dev/disk0': { MediaName: 'Apple SSD', SMARTDeviceSpecificKeysMayVaryNotGuaranteed: { TEMPERATURE: 315 } },
+      '/dev/disk7s1': { VolumeName: 'ZHITAI', MountPoint: '/Volumes/ZHITAI', APFSPhysicalStores: [{ APFSPhysicalStore: 'disk6s2' }] },
+      '/dev/disk7s2': { VolumeName: 'Second volume', MountPoint: '/Volumes/Second volume', APFSPhysicalStores: [{ APFSPhysicalStore: 'disk6s2' }] },
+      '/dev/disk6': { MediaName: 'ZHITAI TiPlus7100s 1TB', SMARTDeviceSpecificKeysMayVaryNotGuaranteed: { TEMPERATURE: 318 } },
+      '/dev/disk8s1': { VolumeName: 'USB Drive', MountPoint: '/Volumes/USB Drive', ParentWholeDisk: 'disk8' }
+    }
+    const queriedDevices: string[] = []
+    const execFileRunner: ExecFileRunner = (file, args, callback, input) => {
+      if (file === 'df') {
+        callback(null, dfOutput, '')
+      } else if (file === '/usr/sbin/diskutil') {
+        const device = args[2]
+        queriedDevices.push(device)
+        callback(diskInfo[device] ? null : new Error('Disk info unavailable'), device, '')
+      } else if (file === '/usr/bin/plutil' && input) {
+        callback(null, JSON.stringify(diskInfo[input]), '')
+      } else {
+        assert.fail(`Unexpected command: ${file}`)
+      }
+    }
+
+    const result = await readDiskVolumes({ currentPlatform: 'darwin', execFileRunner, includeDetails: true })
+
+    assert.equal(result.error, '')
+    assert.deepEqual(
+      result.volumes.map(({ mount, volumeName, deviceModel, temperatureCelsius }) => [mount, volumeName, deviceModel, temperatureCelsius]),
+      [
+        ['/', 'Macintosh HD', 'Apple SSD', 42],
+        ['/Volumes/ZHITAI', 'ZHITAI', 'ZHITAI TiPlus7100s 1TB', 45],
+        ['/Volumes/Second volume', 'Second volume', 'ZHITAI TiPlus7100s 1TB', 45],
+        ['/Volumes/USB Drive', 'USB Drive', undefined, undefined]
+      ]
+    )
+    assert.equal(queriedDevices.filter((device) => device === '/dev/disk6').length, 1)
+    assert.equal(result.volumes[0].usedBytes, (239362496 - 110394652) * 1024)
+  })
+
   it('resolves resource status from memory and disk thresholds', () => {
     assert.equal(resolveSystemMonitorStatus({ usagePercent: 74 }, [{ usagePercent: 10 }]), 'healthy')
     assert.equal(resolveSystemMonitorStatus({ usagePercent: 75 }, [{ usagePercent: 10 }]), 'warning')

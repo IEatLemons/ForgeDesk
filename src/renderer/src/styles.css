@@ -5356,6 +5356,16 @@ button.app-status-bar-item:hover {
   width: 100%;
 }
 
+.system-monitor-volume-label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.system-monitor-volume-label .ant-typography-secondary {
+  font-size: 12px;
+}
+
 .system-monitor-memory-details {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

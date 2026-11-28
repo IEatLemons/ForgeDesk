@@ -13,6 +13,9 @@ export type SystemMonitorDiskVolume = {
   usedBytes: number
   availableBytes: number
   usagePercent: number
+  volumeName?: string
+  deviceModel?: string
+  temperatureCelsius?: number
 }
 
 export type SystemMonitorMemoryInfo = {
@@ -166,7 +169,8 @@ export type SystemMonitorAppContext = Pick<
 export type ExecFileRunner = (
   file: string,
   args: readonly string[],
-  callback: (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void
+  callback: (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void,
+  input?: string
 ) => void
 
 export type DiskVolumeResult = {
@@ -230,9 +234,13 @@ function parseCapacityPercent(value: string): number | null {
   return Number.isFinite(number) ? number : null
 }
 
-function createDefaultExecFileRunner(): ExecFileRunner {
-  return (file, args, callback) => {
-    execFile(file, [...args], { maxBuffer: 1024 * 1024 }, callback)
+function createDefaultExecFileRunner(timeout?: number): ExecFileRunner {
+  return (file, args, callback, input) => {
+    const child = execFile(file, [...args], { maxBuffer: 1024 * 1024, timeout }, callback)
+    if (input !== undefined && child.stdin) {
+      child.stdin.on('error', () => undefined)
+      child.stdin.end(input)
+    }
   }
 }
 
@@ -321,7 +329,7 @@ function unquote(value: string): string {
   return normalized
 }
 
-function runCommand(execFileRunner: ExecFileRunner, file: string, args: readonly string[]): Promise<CommandResult> {
+function runCommand(execFileRunner: ExecFileRunner, file: string, args: readonly string[], input?: string): Promise<CommandResult> {
   return new Promise((resolve) => {
     execFileRunner(file, args, (error, stdout, stderr) => {
       resolve({
@@ -329,7 +337,7 @@ function runCommand(execFileRunner: ExecFileRunner, file: string, args: readonly
         stderr: String(stderr ?? ''),
         stdout: String(stdout ?? '')
       })
-    })
+    }, input)
   })
 }
 
@@ -927,10 +935,14 @@ function withUserVisibleUsage(volume: SystemMonitorDiskVolume): SystemMonitorDis
   }
 }
 
-export function normalizeDiskVolumesForDisplay(volumes: SystemMonitorDiskVolume[]): SystemMonitorDiskVolume[] {
-  const displayVolumes = volumes.filter(isDisplayDiskFilesystem)
+export function normalizeDiskVolumesForDisplay(volumes: SystemMonitorDiskVolume[], includeMacMounts = false): SystemMonitorDiskVolume[] {
+  const displayVolumes = includeMacMounts
+    ? volumes.filter((volume) => /^\/dev\/disk\d+(?:s\d+)*$/.test(volume.filesystem)
+      && !volume.mount.startsWith('/System/Volumes/')
+      && !volume.mount.startsWith('/private/var/run/com.apple.security.cryptexd/mnt/'))
+    : volumes.filter(isDisplayDiskFilesystem)
   const rootVolume = displayVolumes.find((volume) => volume.mount === '/')
-  const dataVolume = displayVolumes.find((volume) => volume.mount === '/System/Volumes/Data')
+  const dataVolume = (includeMacMounts ? volumes : displayVolumes).find((volume) => volume.mount === '/System/Volumes/Data')
 
   if (!rootVolume) {
     return displayVolumes.map(withUserVisibleUsage)
@@ -946,8 +958,77 @@ export function normalizeDiskVolumesForDisplay(volumes: SystemMonitorDiskVolume[
   ]
 }
 
+type MacDiskInfo = {
+  APFSPhysicalStores?: Array<{ APFSPhysicalStore?: string }>
+  MediaName?: string
+  MountPoint?: string
+  ParentWholeDisk?: string
+  RecoveryDeviceIdentifier?: string
+  SMARTDeviceSpecificKeysMayVaryNotGuaranteed?: { TEMPERATURE?: number }
+  VirtualOrPhysical?: string
+  VolumeName?: string
+}
+
+async function readMacDiskInfo(device: string, runner: ExecFileRunner): Promise<MacDiskInfo | undefined> {
+  const plist = await runCommand(runner, '/usr/sbin/diskutil', ['info', '-plist', device])
+  if (plist.error || !plist.stdout) return
+
+  const json = await runCommand(runner, '/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', '-'], plist.stdout)
+  if (json.error) return
+
+  try {
+    return JSON.parse(json.stdout) as MacDiskInfo | undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readMacDiskTemperature(info: MacDiskInfo | undefined): number | undefined {
+  const kelvin = info?.SMARTDeviceSpecificKeysMayVaryNotGuaranteed?.TEMPERATURE
+  // The NVMe SMART composite temperature is in Kelvin, with zero indicating no reading.
+  return typeof kelvin === 'number' && Number.isFinite(kelvin) && kelvin > 0 ? Math.round(kelvin - 273.15) : undefined
+}
+
+async function addMacDiskDetails(volumes: SystemMonitorDiskVolume[], runner: ExecFileRunner): Promise<SystemMonitorDiskVolume[]> {
+  const diskInfo = new Map<string, Promise<MacDiskInfo | undefined>>()
+  function getInfo(device: string): Promise<MacDiskInfo | undefined> {
+    const cached = diskInfo.get(device)
+    if (cached) return cached
+    const pending = readMacDiskInfo(device, runner)
+    diskInfo.set(device, pending)
+    return pending
+  }
+
+  const mountedInfo = await Promise.all(volumes.map((volume) => getInfo(volume.filesystem)))
+  const recoveryDisk = mountedInfo[volumes.findIndex((volume) => volume.mount === '/')]?.RecoveryDeviceIdentifier
+  const detailedVolumes = volumes.flatMap((volume, index) => (
+    recoveryDisk && volume.filesystem === `/dev/${recoveryDisk}` ? [] : [{ volume, info: mountedInfo[index] }]
+  ))
+
+  return Promise.all(detailedVolumes.map(async ({ volume, info }) => {
+    if (!info || info.MountPoint !== volume.mount) return volume
+
+    const physicalStores = info.APFSPhysicalStores ?? []
+    const device = physicalStores.length === 1
+      ? physicalStores[0].APFSPhysicalStore?.match(/^(disk\d+)(?:s\d+)*$/)?.[1]
+      : info.ParentWholeDisk
+    const wholeDisk = physicalStores.length <= 1 && device && /^disk\d+$/.test(device)
+      ? await getInfo(`/dev/${device}`)
+      : undefined
+
+    return {
+      ...volume,
+      volumeName: info.VolumeName || undefined,
+      deviceModel: wholeDisk?.VirtualOrPhysical === 'Virtual' ? undefined : wholeDisk?.MediaName || undefined,
+      temperatureCelsius: physicalStores.length <= 1 && wholeDisk?.VirtualOrPhysical !== 'Virtual'
+        ? readMacDiskTemperature(wholeDisk) ?? readMacDiskTemperature(info)
+        : undefined
+    }
+  }))
+}
+
 export async function readDiskVolumes(
-  options: { execFileRunner?: ExecFileRunner; currentPlatform?: NodeJS.Platform; includeAll?: boolean } = {}
+  options: { execFileRunner?: ExecFileRunner; currentPlatform?: NodeJS.Platform; includeAll?: boolean; includeDetails?: boolean } = {}
 ): Promise<DiskVolumeResult> {
   const currentPlatform = options.currentPlatform ?? platform()
 
@@ -960,27 +1041,27 @@ export async function readDiskVolumes(
 
   const execFileRunner = options.execFileRunner ?? createDefaultExecFileRunner()
 
-  return new Promise((resolve) => {
-    execFileRunner('df', ['-kP'], (error, stdout, stderr) => {
-      if (error) {
-        resolve({
-          error: String(stderr || error.message || '磁盘空间读取失败').trim(),
-          volumes: []
-        })
-        return
-      }
+  const result = await runCommand(execFileRunner, 'df', ['-kP'])
+  if (result.error) return { error: result.error, volumes: [] }
 
-      resolve({
-        error: '',
-        volumes: options.includeAll ? parseDfOutput(String(stdout)).filter(volume => volume.totalBytes > 0 && (
-          volume.filesystem.startsWith('/dev/') && !isInternalMacSystemMount(volume.mount)
-          || volume.mount === '/System/Volumes/Data' || volume.mount.startsWith('/Volumes/')
-          || volume.mount.startsWith('/mnt/') || volume.mount.startsWith('/media/')
-          || volume.filesystem.includes(':') || volume.filesystem.startsWith('//')
-        )) : normalizeDiskVolumesForDisplay(parseDfOutput(String(stdout)))
-      })
-    })
-  })
+  const volumes = parseDfOutput(result.stdout)
+  if (options.includeAll) {
+    return { error: '', volumes: volumes.filter(volume => volume.totalBytes > 0 && (
+      volume.filesystem.startsWith('/dev/') && !isInternalMacSystemMount(volume.mount)
+      || volume.mount === '/System/Volumes/Data' || volume.mount.startsWith('/Volumes/')
+      || volume.mount.startsWith('/mnt/') || volume.mount.startsWith('/media/')
+      || volume.filesystem.includes(':') || volume.filesystem.startsWith('//')
+    )) }
+  }
+
+  const includeMacMounts = options.includeDetails === true && currentPlatform === 'darwin'
+  const displayVolumes = normalizeDiskVolumesForDisplay(volumes, includeMacMounts)
+  return {
+    error: '',
+    volumes: includeMacMounts
+      ? await addMacDiskDetails(displayVolumes, options.execFileRunner ?? createDefaultExecFileRunner(2500))
+      : displayVolumes
+  }
 }
 
 export function resolveSystemMonitorStatus(
@@ -1014,18 +1095,21 @@ export function getSystemMonitorStatusMessage(status: SystemMonitorStatus): stri
 
 export async function collectSystemMonitorSnapshot(
   appContext: SystemMonitorAppContext,
-  options: { execFileRunner?: ExecFileRunner; now?: Date; currentPlatform?: NodeJS.Platform; fetchImpl?: typeof fetch } = {}
+  options: { execFileRunner?: ExecFileRunner; now?: Date; currentPlatform?: NodeJS.Platform; fetchImpl?: typeof fetch; includeDiskDetails?: boolean } = {}
 ): Promise<SystemMonitorSnapshot> {
   const execFileRunner = options.execFileRunner ?? createDefaultExecFileRunner()
-  const memory = await readMemoryInfo(execFileRunner, options.currentPlatform ?? platform())
-  const diskResult = await readDiskVolumes({
-    currentPlatform: options.currentPlatform,
-    execFileRunner
-  })
-  const network = await readNetworkInfo(execFileRunner, {
-    currentPlatform: options.currentPlatform,
-    fetchImpl: options.fetchImpl
-  })
+  const [memory, diskResult, network] = await Promise.all([
+    readMemoryInfo(execFileRunner, options.currentPlatform ?? platform()),
+    readDiskVolumes({
+      currentPlatform: options.currentPlatform,
+      execFileRunner: options.execFileRunner,
+      includeDetails: options.includeDiskDetails
+    }),
+    readNetworkInfo(execFileRunner, {
+      currentPlatform: options.currentPlatform,
+      fetchImpl: options.fetchImpl
+    })
+  ])
   const status = resolveSystemMonitorStatus(memory, diskResult.volumes)
 
   return {

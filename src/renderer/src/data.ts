@@ -610,6 +610,9 @@ export type SystemMonitorDiskVolume = {
   usedBytes: number
   availableBytes: number
   usagePercent: number
+  volumeName?: string
+  deviceModel?: string
+  temperatureCelsius?: number
 }
 
 export type SystemMonitorMemoryInfo = {

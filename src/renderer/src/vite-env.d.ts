@@ -375,6 +375,9 @@ type SystemMonitorDiskVolume = {
   usedBytes: number
   availableBytes: number
   usagePercent: number
+  volumeName?: string
+  deviceModel?: string
+  temperatureCelsius?: number
 }
 
 type SystemMonitorMemoryInfo = {
@@ -3140,7 +3143,7 @@ interface Window {
     getMarketDataSnapshot: (period?: MarketPeriod) => Promise<MarketDataSnapshot>
     refreshOverviewNews: () => Promise<OverviewNewsReport>
     refreshOverviewProjects: () => Promise<OverviewProjectReport>
-    getSystemMonitorSnapshot: () => Promise<SystemMonitorSnapshot>
+    getSystemMonitorSnapshot: (includeDiskDetails?: boolean) => Promise<SystemMonitorSnapshot>
     listCurrentResourceProcesses: () => Promise<ResourceProcess[]>
     listResourceHistory: (range?: { from?: string; to?: string }) => Promise<ResourceHistoryPoint[]>
     importLegacyResourceHistory: (points: Array<{ checkedAt: string; cpuLoadPercent: number; memoryUsagePercent: number; storageUsagePercent: number }>) => Promise<number>

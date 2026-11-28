@@ -323,10 +323,10 @@ export function createSystemMonitorHardwareMetrics(snapshot: SystemMonitorSnapsh
   const networkSpeedBytes = snapshot.network.clash.downloadSpeedBytes + snapshot.network.clash.uploadSpeedBytes
   const storageUsagePercent = summary.primaryDiskUsagePercent
   const primaryDiskDetail = summary.primaryDisk
-    ? `${summary.primaryDisk.mount === '/' ? 'Macintosh HD' : summary.primaryDisk.mount} 可用 ${formatStorageBytes(summary.primaryDisk.availableBytes)}`
+    ? `${summary.primaryDisk.volumeName || (summary.primaryDisk.mount === '/' ? 'Macintosh HD' : summary.primaryDisk.mount)} 可用 ${formatStorageBytes(summary.primaryDisk.availableBytes)}`
     : '未读取到磁盘数据'
   const highestDiskDetail = summary.highestUsageDisk && summary.highestUsageDisk !== summary.primaryDisk && summary.maxDiskUsagePercent > storageUsagePercent
-    ? `最高卷 ${summary.highestUsageDisk.mount} ${formatPercent(summary.maxDiskUsagePercent)}`
+    ? `最高卷 ${summary.highestUsageDisk.volumeName || summary.highestUsageDisk.mount} ${formatPercent(summary.maxDiskUsagePercent)}`
     : ''
   const routeDetail = snapshot.network.route.interface
     ? `出口 ${snapshot.network.route.interface}${snapshot.network.route.gateway ? ` · 网关 ${snapshot.network.route.gateway}` : ''}`
