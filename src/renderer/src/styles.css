@@ -3511,24 +3511,25 @@ body {
   line-height: 20px;
 }
 
-.app-titlebar-system-popover-header span,
-.app-titlebar-system-popover-empty {
+.app-titlebar-system-popover-header span {
   color: var(--app-muted);
   font-size: 11px;
 }
 
-.app-titlebar-system-popover-refresh {
-  padding: 2px 0;
+.app-titlebar-system-popover-details {
+  flex: 0 0 auto;
+  padding: 4px 9px;
   color: var(--primary);
-  border: 0;
-  background: transparent;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: var(--panel-bg);
   cursor: pointer;
   font-size: 12px;
 }
 
-.app-titlebar-system-popover-refresh:hover,
-.app-titlebar-system-popover-refresh:focus-visible {
-  text-decoration: underline;
+.app-titlebar-system-popover-details:hover,
+.app-titlebar-system-popover-details:focus-visible {
+  border-color: var(--primary);
 }
 
 .app-titlebar-system-popover-summary {
@@ -3551,6 +3552,10 @@ body {
   gap: 6px;
   color: var(--status-bar-text);
   font-weight: 650;
+}
+
+.app-titlebar-system-popover-status .app-titlebar-status-dot {
+  background: currentColor;
 }
 
 .app-titlebar-system-popover-status.is-healthy {
@@ -3606,13 +3611,8 @@ body {
 }
 
 .app-titlebar-system-popover-chart-empty {
-  display: flex;
-  min-height: 128px;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
+  padding: 10px 2px;
   color: var(--app-muted);
-  text-align: center;
   font-size: 11px;
 }
 
@@ -3637,8 +3637,78 @@ body {
   line-height: 16px;
 }
 
-.app-titlebar-system-popover-empty {
-  padding: 12px 10px;
+.app-titlebar-system-disks {
+  margin-bottom: 10px;
+}
+
+.app-titlebar-system-disks h3 {
+  margin: 0 2px 5px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.app-titlebar-system-disks ul {
+  display: grid;
+  gap: 4px;
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.app-titlebar-system-disks li {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  line-height: 1.35;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--subtle-bg);
+}
+
+.app-titlebar-system-disk-heading,
+.app-titlebar-system-disk-capacity {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.app-titlebar-system-disk-heading strong,
+.app-titlebar-system-disk-mount {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-titlebar-system-disk-heading strong {
+  font-size: 12px;
+}
+
+.app-titlebar-system-disk-temperature {
+  flex: 0 0 auto;
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.app-titlebar-system-disk-mount,
+.app-titlebar-system-disk-capacity,
+.app-titlebar-system-disks p {
+  color: var(--app-muted);
+  font-size: 11px;
+}
+
+.app-titlebar-system-disk-capacity {
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-titlebar-system-disks p {
+  margin: 0;
+  padding: 6px 9px;
 }
 
 .app-titlebar-status,
@@ -4079,7 +4149,7 @@ body {
   top: auto;
   right: 0;
   bottom: calc(100% + 10px);
-  width: min(360px, calc(100vw - 24px));
+  width: min(390px, calc(100vw - 24px));
   max-height: calc(100vh - 72px);
 }
 

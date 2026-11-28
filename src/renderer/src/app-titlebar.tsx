@@ -5,6 +5,8 @@ import { formatCodexQuotaPercent, formatCodexResetAt, getCodexQuotaProgressMeta,
 import {
   SYSTEM_MONITOR_HARDWARE_LABELS,
   createSystemMonitorHardwareMetrics,
+  formatPercent,
+  formatStorageBytes,
   formatSystemMonitorHistoryValue,
   getSystemMonitorHistoryValue,
   getSystemMonitorStatusMeta,
@@ -86,8 +88,6 @@ function createSystemMonitorPopoverChartOption(
       axisLabel: { color: '#8c8c8c', formatter: (value: number) => `${Math.round(value)}%` },
       max: 100,
       min: 0,
-      name: hasPercentMetric ? '使用率' : '',
-      nameTextStyle: { color: '#8c8c8c', fontSize: 10 },
       splitLine: { lineStyle: { color: 'rgba(140, 140, 140, 0.16)' } },
       type: 'value'
     }
@@ -97,8 +97,6 @@ function createSystemMonitorPopoverChartOption(
     yAxis.push({
       axisLabel: { color: '#8c8c8c', formatter: (value: number) => formatSystemMonitorHistoryValue('network', value) },
       min: 0,
-      name: '速率',
-      nameTextStyle: { color: '#8c8c8c', fontSize: 10 },
       position: 'right',
       splitLine: { show: false },
       type: 'value'
@@ -108,7 +106,7 @@ function createSystemMonitorPopoverChartOption(
   return {
     animation: false,
     color: visibleKeys.map(getSystemMonitorChartColor),
-    grid: { bottom: 22, containLabel: true, left: 8, right: hasNetworkMetric ? 8 : 4, top: 32 },
+    grid: { bottom: 12, containLabel: true, left: 8, right: 12, top: 26 },
     legend: {
       data: visibleKeys.map((key) => SYSTEM_MONITOR_HARDWARE_LABELS[key]),
       itemHeight: 8,
@@ -136,7 +134,7 @@ function createSystemMonitorPopoverChartOption(
       data: visibleHistory.map((point) => formatSystemMonitorChartTime(point.checkedAt)),
       type: 'category'
     },
-    yAxis,
+    yAxis: hasPercentMetric ? yAxis : yAxis.slice(1),
     series: visibleKeys.map((key) => ({
       areaStyle: visibleKeys.length === 1 ? { opacity: 0.1 } : undefined,
       data: visibleHistory.map((point) => getSystemMonitorHistoryValue(point, key)),
@@ -158,12 +156,16 @@ export function AppSystemMonitorStatus({
   onOpenSystemMonitor: () => void
 }): JSX.Element | null {
   const [enabled] = useState(isMacPlatform)
-  const [snapshot, setSnapshot] = useState<SystemMonitorSnapshot | null>(null)
+  const [sample, setSample] = useState<{ snapshot: SystemMonitorSnapshot; includesDiskDetails: boolean } | null>(null)
   const [history, setHistory] = useState<SystemMonitorHistoryPoint[]>(() => readStoredSystemMonitorHistory())
   const [overviewHardwareKeys, setOverviewHardwareKeys] = useState<SystemMonitorHardwareKey[]>(() => readStoredSystemMonitorOverviewHardwareKeys())
   const [error, setError] = useState('')
   const [systemPopoverOpen, setSystemPopoverOpen] = useState(false)
   const systemPopoverRef = useRef<HTMLDivElement>(null)
+  const systemTriggerRef = useRef<HTMLButtonElement>(null)
+  const lastSnapshotAt = useRef(0)
+  const showSystemPopover = appMode === 'simple' && systemPopoverOpen
+  const snapshot = sample?.snapshot
   const metrics = useMemo(() => (snapshot ? createSystemMonitorHardwareMetrics(snapshot) : []), [snapshot])
   const visibleMetrics = useMemo(() => metrics.filter((metric) => overviewHardwareKeys.includes(metric.key)).slice(0, 4), [metrics, overviewHardwareKeys])
   const statusMeta = snapshot ? getSystemMonitorStatusMeta(snapshot.status) : null
@@ -175,39 +177,34 @@ export function AppSystemMonitorStatus({
     }
 
     let mounted = true
+    let timer: number | undefined
 
     async function loadSnapshot(): Promise<void> {
       try {
-        const nextSnapshot = await window.forgeDesk?.getSystemMonitorSnapshot()
+        const nextSnapshot = await window.forgeDesk.getSystemMonitorSnapshot(showSystemPopover)
+        if (!mounted) return
 
-        if (!mounted || !nextSnapshot) {
-          return
-        }
-
-        const nextHistory = rememberSystemMonitorSnapshot(nextSnapshot)
-        setHistory(nextHistory)
-        setSnapshot(nextSnapshot)
+        setHistory(rememberSystemMonitorSnapshot(nextSnapshot))
+        lastSnapshotAt.current = Date.now()
+        setSample({ snapshot: nextSnapshot, includesDiskDetails: showSystemPopover })
         setError('')
       } catch {
-        if (mounted) {
-          setError('读取失败')
-        }
+        if (mounted) setError('读取失败')
+      } finally {
+        if (mounted) timer = window.setTimeout(() => void loadSnapshot(), 60000)
       }
     }
 
-    loadSnapshot().catch(() => undefined)
-    const intervalId = window.setInterval(() => {
-      loadSnapshot().catch(() => undefined)
-    }, 60000)
-
+    const delay = showSystemPopover ? 0 : Math.max(0, 60000 - (Date.now() - lastSnapshotAt.current))
+    timer = window.setTimeout(() => void loadSnapshot(), delay)
     return () => {
       mounted = false
-      window.clearInterval(intervalId)
+      window.clearTimeout(timer)
     }
-  }, [enabled])
+  }, [enabled, showSystemPopover])
 
   useEffect(() => {
-    if (!systemPopoverOpen) return undefined
+    if (!showSystemPopover) return undefined
 
     setHistory(readStoredSystemMonitorHistory())
 
@@ -215,7 +212,10 @@ export function AppSystemMonitorStatus({
       if (!systemPopoverRef.current?.contains(event.target as Node)) setSystemPopoverOpen(false)
     }
     const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setSystemPopoverOpen(false)
+      if (event.key === 'Escape') {
+        setSystemPopoverOpen(false)
+        systemTriggerRef.current?.focus()
+      }
     }
 
     document.addEventListener('mousedown', closeOnOutsideClick)
@@ -224,30 +224,13 @@ export function AppSystemMonitorStatus({
       document.removeEventListener('mousedown', closeOnOutsideClick)
       document.removeEventListener('keydown', closeOnEscape)
     }
-  }, [systemPopoverOpen])
+  }, [showSystemPopover])
 
   useEffect(() => {
     if (appMode !== 'simple') {
       setSystemPopoverOpen(false)
     }
   }, [appMode])
-
-  async function refreshSystemSnapshot(): Promise<void> {
-    try {
-      const nextSnapshot = await window.forgeDesk?.getSystemMonitorSnapshot()
-
-      if (!nextSnapshot) {
-        return
-      }
-
-      const nextHistory = rememberSystemMonitorSnapshot(nextSnapshot)
-      setHistory(nextHistory)
-      setSnapshot(nextSnapshot)
-      setError('')
-    } catch {
-      setError('读取失败')
-    }
-  }
 
   useEffect(() => {
     if (!enabled) {
@@ -272,9 +255,10 @@ export function AppSystemMonitorStatus({
   return (
     <div className="app-status-bar-system-anchor" ref={systemPopoverRef}>
       <button
-        aria-expanded={appMode === 'simple' ? systemPopoverOpen : undefined}
+        aria-expanded={appMode === 'simple' ? showSystemPopover : undefined}
         aria-haspopup={appMode === 'simple' ? 'dialog' : undefined}
-        className={`app-status-bar-system-strip${systemPopoverOpen && appMode === 'simple' ? ' is-open' : ''}`}
+        className={`app-status-bar-system-strip${showSystemPopover ? ' is-open' : ''}`}
+        ref={systemTriggerRef}
         type="button"
         onClick={() => appMode === 'simple' ? setSystemPopoverOpen((open) => !open) : onOpenSystemMonitor()}
       >
@@ -295,15 +279,18 @@ export function AppSystemMonitorStatus({
           <span className="app-titlebar-empty">未选择硬件</span>
         )}
       </button>
-      {appMode === 'simple' && systemPopoverOpen ? (
+      {showSystemPopover ? (
         <div className="app-status-bar-system-popover app-titlebar-system-popover" role="dialog" aria-label="电脑监控状态">
           <div className="app-titlebar-system-popover-header">
             <div>
               <strong>电脑监控</strong>
               <span>{snapshot?.system.hostname || '本机实时状态'}</span>
             </div>
-            <button className="app-titlebar-system-popover-refresh" type="button" onClick={() => refreshSystemSnapshot()}>
-              刷新
+            <button className="app-titlebar-system-popover-details" type="button" onClick={() => {
+              setSystemPopoverOpen(false)
+              onOpenSystemMonitor()
+            }}>
+              查看详情
             </button>
           </div>
           <div className="app-titlebar-system-popover-summary">
@@ -311,13 +298,40 @@ export function AppSystemMonitorStatus({
               <span className="app-titlebar-status-dot" />
               {error ? error : statusMeta?.label ?? '读取中'}
             </span>
-            <span>{snapshot?.checkedAt ? new Date(snapshot.checkedAt).toLocaleTimeString('zh-CN') : '等待数据'}</span>
+            <span>{snapshot?.checkedAt ? `更新于 ${new Date(snapshot.checkedAt).toLocaleTimeString('zh-CN')}` : '等待数据'}</span>
           </div>
+          <section className="app-titlebar-system-disks" aria-label="已挂载硬盘">
+            <h3>已挂载硬盘</h3>
+            {sample?.includesDiskDetails && sample.snapshot.disks.length > 0 ? (
+              <ul>
+                {sample.snapshot.disks.map((volume) => {
+                  const name = volume.volumeName || (volume.mount === '/' ? 'Macintosh HD' : volume.mount)
+                  return (
+                    <li key={`${volume.filesystem}:${volume.mount}`}>
+                      <div className="app-titlebar-system-disk-heading">
+                        <strong title={volume.deviceModel ? `${name} · ${volume.deviceModel}` : name}>{name}</strong>
+                        {name !== volume.mount && <span className="app-titlebar-system-disk-mount" title={volume.mount}>{volume.mount}</span>}
+                        <span className="app-titlebar-system-disk-temperature">
+                          {volume.temperatureCelsius === undefined ? '温度未读取' : `${volume.temperatureCelsius} °C`}
+                        </span>
+                      </div>
+                      <div className="app-titlebar-system-disk-capacity">
+                        <span>可用 {formatStorageBytes(volume.availableBytes)} / {formatStorageBytes(volume.totalBytes)}</span>
+                        <span>已用 {formatPercent(volume.usagePercent)}</span>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p>{error || snapshot?.diskError ? '暂时无法读取硬盘' : sample?.includesDiskDetails ? '暂无已挂载硬盘' : '正在读取已挂载硬盘'}</p>
+            )}
+          </section>
           {visibleMetrics.length > 0 ? (
             <>
               <div className="app-titlebar-system-popover-chart-heading">
                 <strong>最近 36 次采样</strong>
-                <span>{history.length > 1 ? '每分钟更新一次' : '历史采样正在积累'}</span>
+                <span>每分钟自动更新</span>
               </div>
               {history.length > 1 ? (
                 <ReactECharts
@@ -327,7 +341,7 @@ export function AppSystemMonitorStatus({
                   lazyUpdate
                 />
               ) : (
-                <div className="app-titlebar-system-popover-chart-empty">保持弹窗或电脑监控页面打开，即可看到历史曲线</div>
+                <div className="app-titlebar-system-popover-chart-empty">历史数据采样中</div>
               )}
               <div className="app-titlebar-system-popover-metrics">
                 {visibleMetrics.map((metric) => (
@@ -338,9 +352,7 @@ export function AppSystemMonitorStatus({
                 ))}
               </div>
             </>
-          ) : (
-            <div className="app-titlebar-system-popover-empty">正在读取电脑监控信息</div>
-          )}
+          ) : null}
           {snapshot?.statusMessage ? <div className="app-titlebar-system-popover-message">{snapshot.statusMessage}</div> : null}
         </div>
       ) : null}
