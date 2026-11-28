@@ -149,10 +149,10 @@ function createSystemMonitorPopoverChartOption(
 }
 
 export function AppSystemMonitorStatus({
-  appMode,
+  usePopover,
   onOpenSystemMonitor
 }: {
-  appMode: AppMode
+  usePopover: boolean
   onOpenSystemMonitor: () => void
 }): JSX.Element | null {
   const [enabled] = useState(isMacPlatform)
@@ -164,7 +164,7 @@ export function AppSystemMonitorStatus({
   const systemPopoverRef = useRef<HTMLDivElement>(null)
   const systemTriggerRef = useRef<HTMLButtonElement>(null)
   const lastSnapshotAt = useRef(0)
-  const showSystemPopover = appMode === 'simple' && systemPopoverOpen
+  const showSystemPopover = usePopover && systemPopoverOpen
   const snapshot = sample?.snapshot
   const metrics = useMemo(() => (snapshot ? createSystemMonitorHardwareMetrics(snapshot) : []), [snapshot])
   const visibleMetrics = useMemo(() => metrics.filter((metric) => overviewHardwareKeys.includes(metric.key)).slice(0, 4), [metrics, overviewHardwareKeys])
@@ -227,10 +227,10 @@ export function AppSystemMonitorStatus({
   }, [showSystemPopover])
 
   useEffect(() => {
-    if (appMode !== 'simple') {
+    if (!usePopover) {
       setSystemPopoverOpen(false)
     }
-  }, [appMode])
+  }, [usePopover])
 
   useEffect(() => {
     if (!enabled) {
@@ -255,12 +255,12 @@ export function AppSystemMonitorStatus({
   return (
     <div className="app-status-bar-system-anchor" ref={systemPopoverRef}>
       <button
-        aria-expanded={appMode === 'simple' ? showSystemPopover : undefined}
-        aria-haspopup={appMode === 'simple' ? 'dialog' : undefined}
+        aria-expanded={usePopover ? showSystemPopover : undefined}
+        aria-haspopup={usePopover ? 'dialog' : undefined}
         className={`app-status-bar-system-strip${showSystemPopover ? ' is-open' : ''}`}
         ref={systemTriggerRef}
         type="button"
-        onClick={() => appMode === 'simple' ? setSystemPopoverOpen((open) => !open) : onOpenSystemMonitor()}
+        onClick={() => usePopover ? setSystemPopoverOpen((open) => !open) : onOpenSystemMonitor()}
       >
         <span className={`app-titlebar-status ${statusClass}`}>
           <span className="app-titlebar-status-dot" />

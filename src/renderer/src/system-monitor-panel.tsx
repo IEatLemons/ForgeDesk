@@ -469,7 +469,7 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
                   </button>
                   <div className="system-monitor-hardware-toggle">
                     <Typography.Text type="secondary">加入总览</Typography.Text>
-                    <Switch size="small" checked={addedToOverview} onChange={(checked) => toggleOverviewHardware(metric.key, checked)} />
+                    <Switch size="small" aria-label={`将${metric.label}加入总览`} checked={addedToOverview} onChange={(checked) => toggleOverviewHardware(metric.key, checked)} />
                   </div>
                 </div>
               )

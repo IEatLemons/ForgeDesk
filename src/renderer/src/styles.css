@@ -4115,9 +4115,8 @@ body {
 .app-status-bar-system-anchor {
   position: relative;
   z-index: 1002;
-  min-width: 0;
   max-width: min(720px, 54vw);
-  flex: 0 1 auto;
+  flex: 0 0 auto;
 }
 
 .app-status-bar-system-strip {
@@ -4168,6 +4167,7 @@ body {
 .app-status-bar-item {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 5px;
   min-width: 0;
   height: 22px;
@@ -4188,18 +4188,32 @@ button.app-status-bar-item:hover {
   background: var(--status-bar-hover-bg);
 }
 
+.app-status-bar-primary,
+.app-status-bar-git-tasks {
+  flex: 0 1 auto;
+  min-width: 36px;
+}
+
 .app-status-bar-primary {
   max-width: min(520px, 46vw);
 }
 
-.app-status-bar-primary span:last-child {
+.app-status-bar-git-tasks {
+  min-width: 48px;
+}
+
+.app-status-bar-item > :is(.ant-badge, .anticon) {
+  flex-shrink: 0;
+}
+
+.app-status-bar-item-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .app-status-bar-spacer {
   flex: 1;
-  min-width: 12px;
 }
 
 .app-status-bar-static {
@@ -4208,10 +4222,6 @@ button.app-status-bar-item:hover {
 
 .app-status-bar-quick-build {
   font-weight: 600;
-}
-
-.app-status-bar-build-log {
-  flex-shrink: 0;
 }
 
 .quick-build-log-toolbar {
@@ -4284,6 +4294,26 @@ button.app-status-bar-item:hover {
 .app-status-bar-version {
   font-weight: 600;
   letter-spacing: 0;
+}
+
+@media (max-width: 1000px) {
+  .app-status-bar-system-strip :is(.app-titlebar-metrics, .app-titlebar-empty) {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .app-status-bar-action-label,
+  .app-status-bar-ready,
+  .app-status-bar > .app-mode-switcher.is-responsive :is(.app-mode-switcher-label, .app-mode-switcher-arrow) {
+    display: none;
+  }
+
+  .app-status-bar > .app-mode-switcher.is-responsive {
+    width: 28px;
+    padding-inline: 0;
+    justify-content: center;
+  }
 }
 
 .system-log-drawer {
@@ -9752,6 +9782,11 @@ button.app-status-bar-item:hover {
   overflow: visible;
 }
 
+.settings-workspace > .section-heading {
+  display: flex;
+  flex-wrap: wrap;
+}
+
 .settings-page-back {
   margin-bottom: 8px;
 }
@@ -10086,10 +10121,15 @@ button.app-status-bar-item:hover {
 
 .settings-module-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 16px;
+}
+
+.settings-module-header > div:first-child {
+  min-width: 0;
 }
 
 .settings-module-header h3 {
@@ -10751,20 +10791,41 @@ button.app-status-bar-item:hover {
 }
 
 .log-refresh-settings-form {
-  grid-template-columns: minmax(180px, 1fr) minmax(220px, 1fr) auto;
+  grid-template-columns: minmax(0, 180px) minmax(0, 180px) minmax(0, 280px);
+  align-items: start;
 }
 
-.menu-bar-settings-form {
-  grid-template-columns: repeat(3, minmax(180px, 1fr));
-  align-items: end;
+.log-refresh-settings-form > .ant-btn {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 
-.menu-bar-hotkey-field {
-  grid-column: span 2;
+.settings-module-panel:has(> .menu-bar-settings-form) {
+  container: menu-bar-settings / inline-size;
+}
+
+.settings-management-form.menu-bar-settings-form {
+  grid-template-columns: minmax(0, 220px) minmax(0, 340px);
+  column-gap: 20px;
+}
+
+@container menu-bar-settings (max-width: 480px) {
+  .settings-management-form.menu-bar-settings-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.menu-bar-enabled-field,
+.menu-bar-action-row {
+  grid-column: 1 / -1;
+}
+
+.menu-bar-delay-field {
+  max-width: 180px;
 }
 
 .menu-bar-action-row {
-  grid-column: 1 / -1;
+  justify-self: start;
 }
 
 .menu-bar-item-meta {
@@ -10776,12 +10837,30 @@ button.app-status-bar-item:hover {
   max-width: 100%;
 }
 
-.log-refresh-setting-field {
-  display: grid;
-  gap: 8px;
+.settings-control-field,
+.settings-toggle-field {
   min-width: 0;
   color: var(--control-label);
   font-weight: 500;
+}
+
+.settings-control-field {
+  display: grid;
+  gap: 8px;
+}
+
+.settings-toggle-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-width: 220px;
+  min-height: 32px;
+}
+
+.settings-toggle-field:has(.ant-switch:not(:disabled)) {
+  cursor: pointer;
 }
 
 .appearance-settings-form {
@@ -10790,8 +10869,12 @@ button.app-status-bar-item:hover {
 }
 
 .app-chrome-settings-form {
-  grid-template-columns: repeat(2, minmax(260px, 1fr));
+  grid-template-columns: minmax(0, 520px);
   align-items: stretch;
+}
+
+.app-chrome-settings-form.has-app-mode-switcher {
+  grid-template-columns: repeat(2, minmax(260px, 1fr));
 }
 
 .appearance-control-section {
@@ -10831,6 +10914,12 @@ button.app-status-bar-item:hover {
   white-space: normal;
 }
 
+/* Switches retain their intrinsic width when used as grid or flex items. */
+.ant-switch {
+  justify-self: start;
+  flex-shrink: 0;
+}
+
 .full-width-control {
   width: 100%;
 }
@@ -10846,12 +10935,13 @@ button.app-status-bar-item:hover {
 
 .ssh-key-card-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 
 .ssh-key-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) fit-content(55%);
   gap: 16px;
   align-items: center;
   padding: 16px;
@@ -10867,6 +10957,11 @@ button.app-status-bar-item:hover {
 
 .ssh-key-card-main {
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ssh-key-card-main > .ant-space {
+  display: flex;
 }
 
 .ssh-key-card-actions {
@@ -13837,8 +13932,8 @@ button.app-status-bar-item:hover {
     display: none;
   }
 
-  .app-chrome-settings-form {
-    grid-template-columns: 1fr;
+  .app-chrome-settings-form.has-app-mode-switcher {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .app-shell.ant-layout {
@@ -14013,8 +14108,7 @@ button.app-status-bar-item:hover {
   .project-settings-group-heading,
   .project-settings-detail-header,
   .settings-management-form,
-  .ssh-key-card,
-  .settings-module-header {
+  .ssh-key-card {
     display: grid;
   }
 
@@ -14024,7 +14118,7 @@ button.app-status-bar-item:hover {
 
   .settings-management-form,
   .ssh-key-card {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .ai-settings-grid,

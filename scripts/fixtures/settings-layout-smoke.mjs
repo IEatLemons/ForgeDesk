@@ -15,12 +15,37 @@ export async function verifyStandaloneSettings(window, directory) {
   async function click(selector, label) {
     assert.ok(await execute(`(()=>{const normalize=text=>text.split(' ').join('').trim();const node=[...document.querySelectorAll(${JSON.stringify(selector)})].find(node=>normalize(node.textContent)===normalize(${JSON.stringify(label)}));if(!node)return false;node.click();return true})()`), `Missing ${label}`)
   }
+  async function verifyCompactSwitches(label, formSelector, count) {
+    await click('.workspace-secondary-directory [role="menuitem"]', label)
+    const selector = JSON.stringify(formSelector + ' [role="switch"]')
+    await until(`document.querySelectorAll(${selector}).length === ${count}`, label)
+    const protocol = window.webContents.debugger
+    protocol.attach('1.3')
+    try {
+      for (const width of [1360, 960, 720]) {
+        await protocol.sendCommand('Emulation.setDeviceMetricsOverride', { width, height: 700, deviceScaleFactor: 1, mobile: false })
+        await until(`window.innerWidth === ${width}`, `${label} at ${width}px`)
+        const sizes = await execute(`[...document.querySelectorAll(${selector})].map(node => node.getBoundingClientRect().width)`)
+        assert.equal(sizes.length, count)
+        assert.ok(sizes.every(size => size >= 40 && size <= 60), `${label} switches use their intrinsic width at ${width}px`)
+      }
+    } finally {
+      await protocol.sendCommand('Emulation.clearDeviceMetricsOverride')
+      protocol.detach()
+    }
+    await until('!!document.querySelector(".workspace-sidebar").offsetWidth', 'restore settings sidebar')
+  }
+
   window.show()
   window.focus()
   window.webContents.reload()
   await until(`!!document.querySelector('.workspace-sidebar nav[aria-label="辅助导航"]')`, 'global workspace')
   await click('nav[aria-label="辅助导航"] [role="menuitem"]', '设置')
   await until(`!!document.querySelector('.workspace-secondary-directory')`, 'settings navigation')
+  await until(`!!document.querySelector('[aria-label="Codex 状态条位置"]')`, 'appearance controls')
+  assert.equal(await execute(`!!document.querySelector('.workspace-production-root .app-mode-switcher, [aria-label="版本切换器位置"]')`), false)
+  await verifyCompactSwitches('菜单栏整理', '.menu-bar-settings-form', 3)
+  await verifyCompactSwitches('Git 刷新设置', '.log-refresh-settings-form', 1)
   await click('.workspace-secondary-directory .ant-menu-submenu-title', '外部集成')
   await click('.workspace-secondary-directory [role="menuitem"]', 'AI 模型配置')
   await until(`!!document.querySelector('.workspace-content .settings-workspace [role="tab"]')`, 'standalone AI settings')

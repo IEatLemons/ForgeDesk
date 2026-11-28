@@ -927,7 +927,7 @@ export function DockerPanel({ onOpenTerminalRequest }: DockerPanelProps): JSX.El
           />
           <Space wrap>
             <Space size={8}>
-              <Switch size="small" checked={onlyRunning} onChange={setOnlyRunning} />
+              <Switch size="small" aria-label="只看运行中" checked={onlyRunning} onChange={setOnlyRunning} />
               <Typography.Text type="secondary">只看运行中</Typography.Text>
             </Space>
             <Typography.Text type="secondary">上次刷新：{formatDockerTime(snapshot?.checkedAt ?? '')}</Typography.Text>

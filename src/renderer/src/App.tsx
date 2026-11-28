@@ -1426,6 +1426,8 @@ function SystemLogDrawer({
 
 function AppStatusBar({
   appMode,
+  showAppModeSwitcher,
+  useSystemMonitorPopover,
   chromePreferences,
   summary,
   projectGitTaskCount,
@@ -1447,6 +1449,8 @@ function AppStatusBar({
   onOpenForgeProject
 }: {
   appMode: AppMode
+  showAppModeSwitcher: boolean
+  useSystemMonitorPopover: boolean
   chromePreferences: AppChromePreferences
   summary: ReturnType<typeof createSystemLogSummary>
   projectGitTaskCount: number
@@ -1477,7 +1481,7 @@ function AppStatusBar({
     <div className={`app-status-bar app-status-bar-${level}`}>
       <button type="button" className="app-status-bar-item app-status-bar-primary" onClick={onOpenLogs}>
         <Badge status={refreshing ? 'processing' : levelMeta.badgeStatus} />
-        <span>{refreshing ? '部署刷新中' : latestLabel}</span>
+        <span className="app-status-bar-item-label">{refreshing ? '部署刷新中' : latestLabel}</span>
       </button>
       <button type="button" className="app-status-bar-item" onClick={onOpenLogs}>
         <FileTextOutlined />
@@ -1486,33 +1490,33 @@ function AppStatusBar({
       <button type="button" className="app-status-bar-item" onClick={onOpenLogs}>
         <span>{issueLabel}</span>
       </button>
-      <button type="button" className="app-status-bar-item" onClick={onOpenProjectGitTasks}>
+      <button type="button" className="app-status-bar-item app-status-bar-git-tasks" onClick={onOpenProjectGitTasks}>
         <Badge status={projectGitTaskRunningCount > 0 ? 'processing' : 'default'} />
         <BranchesOutlined />
-        <span>Git 任务 {projectGitTaskCount}{projectGitTaskRunningCount > 0 ? `（${projectGitTaskRunningCount} 执行中）` : ''}</span>
+        <span className="app-status-bar-item-label">Git 任务 {projectGitTaskCount}{projectGitTaskRunningCount > 0 ? `（${projectGitTaskRunningCount} 执行中）` : ''}</span>
       </button>
       <span className="app-status-bar-spacer" />
-      <AppSystemMonitorStatus appMode={appMode} onOpenSystemMonitor={onOpenSystemMonitor} />
+      <AppSystemMonitorStatus usePopover={useSystemMonitorPopover} onOpenSystemMonitor={onOpenSystemMonitor} />
       {showQuickBuildButton ? (
         <>
         <Dropdown trigger={['contextMenu']} menu={{ items: [{ key: 'details', label: '阶段与耗时' }, { key: 'force', label: '强制完整重建', disabled: quickBuildState.status === 'running' }], onClick: ({key}) => key === 'force' ? onForceQuickBuild() : onInspectQuickBuild() }}><Tooltip title={quickBuildTooltip} placement="topRight">
-          <button type="button" className={`app-status-bar-item app-status-bar-quick-build is-${quickBuildState.status}`} onClick={onQuickBuild}>
+          <button type="button" className={`app-status-bar-item app-status-bar-quick-build is-${quickBuildState.status}`} aria-label="快速构建" onClick={onQuickBuild}>
             <ThunderboltOutlined />
-            <span>快速构建</span>
+            <span className="app-status-bar-action-label">快速构建</span>
             <span className={`quick-build-status-dot is-${quickBuildState.status}`} />
           </button>
         </Tooltip></Dropdown>
         <Tooltip title="查看详细编译日志、标准输出和错误输出" placement="topRight">
           <button type="button" className="app-status-bar-item app-status-bar-build-log" aria-label="查看构建日志" onClick={onInspectQuickBuild}>
             <FileTextOutlined />
-            <span>构建日志</span>
+            <span className="app-status-bar-action-label">构建日志</span>
           </button>
         </Tooltip>
         </>
       ) : null}
       {chromePreferences.codexStatus === 'bottom' ? <CodexStatusControl placement="bottom" onOpenCodex={onOpenCodex} onOpenCodexMonitor={onOpenCodexMonitor} onOpenForgeProject={onOpenForgeProject} /> : null}
-      {chromePreferences.appModeSwitcher === 'bottom' ? <AppModeSwitcher mode={appMode} onChange={onAppModeChange} /> : null}
-      <span className="app-status-bar-item app-status-bar-static">Ready</span>
+      {showAppModeSwitcher ? <AppModeSwitcher mode={appMode} onChange={onAppModeChange} compact /> : null}
+      <span className="app-status-bar-item app-status-bar-static app-status-bar-ready">Ready</span>
       {versionLabel ? <span className="app-status-bar-item app-status-bar-static app-status-bar-version">{versionLabel}</span> : null}
     </div>
   )
@@ -2607,7 +2611,7 @@ function OaSettingsSection({ form, settings, loading, saving, onRefresh, onSave,
                 <Typography.Text type="secondary">{item.description}</Typography.Text>
               </span>
               <Form.Item name={item.name} valuePropName="checked" className="oa-capability-switch">
-                <Switch />
+                <Switch aria-label={item.title} />
               </Form.Item>
             </div>
           ))}
@@ -3321,6 +3325,7 @@ function OaDocsPanel({ onOpenSettings }: OaDocsPanelProps): JSX.Element {
 
 function SettingsPanel({
   embedded = false,
+  showAppModeSwitcherSetting = false,
   activeModule,
   onActiveModuleChange,
   onBack,
@@ -3334,6 +3339,7 @@ function SettingsPanel({
   onOpenSystemLog
 }: {
   embedded?: boolean
+  showAppModeSwitcherSetting?: boolean
   activeModule: SettingsModuleKey
   onActiveModuleChange: (module: SettingsModuleKey) => void
   onBack: () => void
@@ -4927,25 +4933,29 @@ function SettingsPanel({
             onChange={(value) => onThemePreferenceChange(value as ThemePreference)}
           />
         </div>
-        <div className="settings-management-form app-chrome-settings-form">
-          <div className="appearance-control-section">
-            <div>
-              <Typography.Text strong>版本切换器</Typography.Text>
-              <Typography.Text type="secondary">控制“简洁版 / 完整版”入口显示在标题栏、底部状态栏，或暂时隐藏。</Typography.Text>
+        <div className={showAppModeSwitcherSetting ? 'settings-management-form app-chrome-settings-form has-app-mode-switcher' : 'settings-management-form app-chrome-settings-form'}>
+          {showAppModeSwitcherSetting ? (
+            <div className="appearance-control-section">
+              <div>
+                <Typography.Text strong>版本切换器</Typography.Text>
+                <Typography.Text type="secondary">控制“简洁版 / 完整版”入口显示在标题栏、底部状态栏，或暂时隐藏。</Typography.Text>
+              </div>
+              <Segmented
+                aria-label="版本切换器位置"
+                block
+                value={chromePreferences.appModeSwitcher}
+                options={[{ label: '上方', value: 'top' }, { label: '下方', value: 'bottom' }, { label: '隐藏', value: 'hidden' }]}
+                onChange={(value) => onChromePreferencesChange({ ...chromePreferences, appModeSwitcher: value as AppChromePreferences['appModeSwitcher'] })}
+              />
             </div>
-            <Segmented
-              block
-              value={chromePreferences.appModeSwitcher}
-              options={[{ label: '上方', value: 'top' }, { label: '下方', value: 'bottom' }, { label: '隐藏', value: 'hidden' }]}
-              onChange={(value) => onChromePreferencesChange({ ...chromePreferences, appModeSwitcher: value as AppChromePreferences['appModeSwitcher'] })}
-            />
-          </div>
+          ) : null}
           <div className="appearance-control-section">
             <div>
               <Typography.Text strong>Codex 状态条</Typography.Text>
               <Typography.Text type="secondary">控制 Codex 运行、未提交和周配额状态条的位置；隐藏后仍可从 AI 工具和 Codex 会话进入。</Typography.Text>
             </div>
             <Segmented
+              aria-label="Codex 状态条位置"
               block
               value={chromePreferences.codexStatus}
               options={[{ label: '上方', value: 'top' }, { label: '下方', value: 'bottom' }, { label: '隐藏', value: 'hidden' }]}
@@ -5025,14 +5035,14 @@ function SettingsPanel({
           description="自动刷新只重读本地仓库详情、提交图谱和工作区状态，不会自动 Fetch 远端。Log 树仅保留当前窗口内的提交，滚动时会自动加载相邻历史。"
         />
         <div className="settings-management-form log-refresh-settings-form">
-          <label className="log-refresh-setting-field">
+          <label className="settings-toggle-field">
             <span>自动刷新</span>
             <Switch
               checked={gitLogRefreshPreferences.autoRefreshEnabled}
               onChange={(checked) => saveGitLogRefreshPreferencePatch({ autoRefreshEnabled: checked })}
             />
           </label>
-          <label className="log-refresh-setting-field">
+          <label className="settings-control-field">
             <span>刷新频率（秒）</span>
             <InputNumber
               min={gitLogRefreshIntervalBounds.minSeconds}
@@ -5044,14 +5054,16 @@ function SettingsPanel({
               onChange={(value) => saveGitLogRefreshPreferencePatch({ intervalSeconds: Number(value ?? defaultGitLogRefreshPreferences.intervalSeconds) })}
             />
           </label>
-          <label className="log-refresh-setting-field">
-            <span>单次加载 Commit 数量</span>
+          <label className="settings-control-field">
+            <span>单次加载提交数</span>
             <Select
+              aria-label="单次加载提交数"
+              aria-describedby="git-log-refresh-commit-help"
               value={gitLogRefreshPreferences.maxLoadedCommits}
               options={gitLogMaxLoadedCommitOptions.map((value) => ({ label: `${value} 条`, value }))}
               onChange={(value) => saveGitLogRefreshPreferencePatch({ maxLoadedCommits: value })}
             />
-            <Typography.Text type="secondary">控制 Log 树首次加载、刷新和滚动换页时的提交数量，最多 1000 条。</Typography.Text>
+            <Typography.Text type="secondary" id="git-log-refresh-commit-help">适用于首次加载、刷新和滚动换页，最多 1000 条。</Typography.Text>
           </label>
           <Button icon={<ReloadOutlined />} onClick={() => setGitLogRefreshPreferences(defaultGitLogRefreshPreferences)}>
             恢复默认
@@ -5084,7 +5096,7 @@ function SettingsPanel({
       {
         title: '分区',
         key: 'section',
-        width: 260,
+        width: 200,
         render: (_, item) => (
           <Segmented
             size="small"
@@ -5102,7 +5114,7 @@ function SettingsPanel({
       {
         title: '排序',
         key: 'order',
-        width: 180,
+        width: 128,
         render: (_, item, index) => (
           <Space>
             <Button size="small" disabled={index === 0 || !settings?.enabled} onClick={() => moveMenuBarItem(item.key, -1)}>
@@ -5153,15 +5165,15 @@ function SettingsPanel({
         />
         {status.hotkeyError && <Alert className="settings-module-alert" type="warning" showIcon message={status.hotkeyError} />}
         <div className="settings-management-form menu-bar-settings-form">
-          <label className="log-refresh-setting-field">
+          <label className="settings-toggle-field menu-bar-enabled-field">
             <span>启用菜单栏整理</span>
             <Switch checked={settings.enabled} disabled={!status.supported || !status.helperAvailable} loading={savingMenuBarSettings} onChange={(enabled) => void saveMenuBarSettingsPatch({ enabled })} />
           </label>
-          <label className="log-refresh-setting-field">
-            <span>Hover 显示隐藏区</span>
+          <label className="settings-toggle-field">
+            <span>悬停时显示隐藏区</span>
             <Switch checked={settings.showOnHover} disabled={!settings.enabled} loading={savingMenuBarSettings} onChange={(showOnHover) => void saveMenuBarSettingsPatch({ showOnHover })} />
           </label>
-          <label className="log-refresh-setting-field">
+          <label className="settings-control-field menu-bar-delay-field">
             <span>自动收起（毫秒）</span>
             <InputNumber
               min={1000}
@@ -5173,8 +5185,8 @@ function SettingsPanel({
               onChange={(value) => void saveMenuBarSettingsPatch({ autoRehideMs: Number(value ?? settings.autoRehideMs) })}
             />
           </label>
-          <label className="log-refresh-setting-field">
-            <span>切换快捷键</span>
+          <label className="settings-toggle-field">
+            <span>启用切换快捷键</span>
             <Switch
               checked={settings.hotkeys.toggleHidden.enabled}
               disabled={!settings.enabled}
@@ -5182,7 +5194,7 @@ function SettingsPanel({
               onChange={(enabled) => updateMenuBarToggleHotkey({ enabled })}
             />
           </label>
-          <label className="log-refresh-setting-field menu-bar-hotkey-field">
+          <label className="settings-control-field">
             <span>快捷键</span>
             <Input
               value={settings.hotkeys.toggleHidden.accelerator}
@@ -5213,7 +5225,7 @@ function SettingsPanel({
           columns={itemColumns}
           dataSource={status.items}
           pagination={false}
-          scroll={{ x: 780 }}
+          scroll={{ x: 560 }}
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={settings.enabled ? '暂无菜单栏项目' : '启用后刷新菜单栏项目'} /> }}
         />
       </div>
@@ -7545,7 +7557,7 @@ function DeploymentApprovalModal({
   }
 
   const targetColumns: ColumnsType<DeploymentApprovalConfig['targets'][number]> = [
-    { title: '启用', key: 'enabled', width: 70, render: (_, target) => <Switch size="small" checked={target.enabled} onChange={(enabled) => updateTarget(target.targetId, { enabled })} /> },
+    { title: '启用', key: 'enabled', width: 70, render: (_, target) => <Switch size="small" aria-label={`启用审核目录：${target.targetName}`} checked={target.enabled} onChange={(enabled) => updateTarget(target.targetId, { enabled })} /> },
     {
       title: '目标名称', key: 'targetName', width: 180,
       render: (_, target) => <Input value={target.targetName} onChange={(event) => updateTarget(target.targetId, { targetName: event.target.value })} />
@@ -9137,7 +9149,7 @@ function GlobalServiceCenterPanel({
             <Space wrap>
               <Space size={6}>
                 <Typography.Text type="secondary">实时刷新</Typography.Text>
-                <Switch size="small" checked={autoRefreshDeployments} onChange={setAutoRefreshDeployments} />
+                <Switch size="small" aria-label="实时刷新部署" checked={autoRefreshDeployments} onChange={setAutoRefreshDeployments} />
               </Space>
               <Typography.Text type="secondary">上次刷新：{formatDateTime(lastDeploymentRefreshAt)}</Typography.Text>
               <Button icon={<ReloadOutlined />} loading={deploymentsLoading} onClick={() => loadDeploymentCenter()}>
@@ -14168,6 +14180,7 @@ function ProjectLogTreePanel({
               <Typography.Text type="secondary">监听本地 Git</Typography.Text>
               <Switch
                 size="small"
+                aria-label="监听本地 Git"
                 checked={gitWatchEnabled}
                 checkedChildren="开"
                 unCheckedChildren="关"
@@ -14180,6 +14193,7 @@ function ProjectLogTreePanel({
               <Typography.Text type="secondary">自动刷新 Log 树</Typography.Text>
               <Switch
                 size="small"
+                aria-label="自动刷新 Log 树"
                 checked={logRefreshEnabled}
                 checkedChildren="开"
                 unCheckedChildren="关"
@@ -22847,12 +22861,12 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   useEffect(() => {
     if (!window.forgeDesk) return undefined
     return window.forgeDesk.onCodexMonitorFocus((alert) => {
-      if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
+      if (!modernLayout && appMode === 'simple') setAppMode(writeStoredAppMode('full'))
       codexWorkspaceRequestIdRef.current += 1
       setCodexWorkspaceTarget({ focusAlert: alert, id: codexWorkspaceRequestIdRef.current, tab: 'projects' })
       setActiveKey('ai-tools')
     })
-  }, [appMode])
+  }, [appMode, modernLayout])
 
   useEffect(() => {
     let cancelled = false
@@ -23153,12 +23167,12 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   }
 
   function openCodexMonitor(): void {
-    if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
+    if (!modernLayout && appMode === 'simple') setAppMode(writeStoredAppMode('full'))
     openCodex()
   }
 
   function openManagedTaskCodexConversation(sessionId: string): void {
-    if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
+    if (!modernLayout && appMode === 'simple') setAppMode(writeStoredAppMode('full'))
     codexWorkspaceRequestIdRef.current += 1
     setCodexWorkspaceTarget({ focusSessionId: sessionId, id: codexWorkspaceRequestIdRef.current, tab: 'projects' })
     if (modernLayout) navigation.go({...globalPage('ai','sessions'),entityId:sessionId})
@@ -23427,6 +23441,8 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   const appStatusBar = (
     <AppStatusBar
       appMode={appMode}
+      showAppModeSwitcher={!modernLayout && chromePreferences.appModeSwitcher === 'bottom'}
+      useSystemMonitorPopover={modernLayout || isSimpleMode}
       chromePreferences={chromePreferences}
       summary={systemLogSummary}
       projectGitTaskCount={projectGitTaskLogs.length}
@@ -23470,7 +23486,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       onSummaryChanged={() => loadWorkspace()} onBranchTagsChanged={() => undefined}
     /> : <Space direction="vertical" style={{ width: '100%' }}><Typography.Text>选择需要配置的项目</Typography.Text><Select aria-label="选择需要配置的项目" placeholder="选择项目" style={{ width: '100%' }} options={projects.filter(project => !project.archivedAt).map(project => ({ value: project.id, label: project.name }))} onChange={projectId => setConfigurationRequest(current => current ? { ...current, projectId } : null)} /></Space>
     : configurationRequest.target === 'ai-accounts' ? <AiToolsPanel view="accounts" projectId={null} projectPath="" onOpenTerminal={() => setActiveKey('terminal')} />
-    : <SettingsPanel embedded activeModule={configurationTarget.module as SettingsModuleKey}
+    : <SettingsPanel embedded showAppModeSwitcherSetting={!modernLayout} activeModule={configurationTarget.module as SettingsModuleKey}
       onActiveModuleChange={module => { if (Object.hasOwn(configurationTargets, module)) setConfigurationRequest({ target: module as ConfigurationRequest['target'] }) }}
       onBack={closeConfiguration} themePreference={themePreference} resolvedTheme={resolvedTheme} onThemePreferenceChange={onThemePreferenceChange}
       chromePreferences={chromePreferences} onChromePreferencesChange={handleChromePreferencesChange} />}
@@ -23555,11 +23571,10 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     return <div className="workspace-production-root">
       <WorkspaceShell route={route} projects={projects} onNavigate={navigation.go} onOpenProject={navigation.openProject} onOpenTerminal={openContextTerminal} onBack={navigation.back} onForward={navigation.forward} canBack={navigation.canBack} canForward={navigation.canForward} projectWindow={!!projectWindowId} terminal={terminal} macWindowControls={usesCustomTitleBar} banner={appUpdateBanner} chromeControls={<>
         {chromePreferences.codexStatus === 'top' ? <CodexStatusControl placement="top" onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} /> : null}
-        {chromePreferences.appModeSwitcher === 'top' ? <AppModeSwitcher mode={appMode} onChange={handleAppModeChange} compact /> : null}
       </>}>
         {loadingWorkspace ? <Spin/> : <>
-          <div hidden={!isProjects}><ProjectDirectory visible={isProjects} archived={directoryArchived.current} mode={appMode} onNavigate={navigation.go} onCreate={createDirectoryProject} onOpen={navigation.openProject} onArchiveList={openArchiveDirectory} onLogs={openDirectoryLogs} onAction={directoryAction} /></div>
-          <div hidden={!projectVisible}><WorkspaceVisibilityProvider value={projectVisible}><ProjectOverview directoryControllerRef={directoryControllerRef} mode={appMode} projectWindow={!!projectWindowId} focusProjectId={currentProjectRoute?.projectId??null} onCreateProject={()=>setCreatingProject(true)} onOpenSettings={()=>openSettingsModule('services')} onOpenAiTools={()=>navigation.go({...globalPage('ai'),projectFilter:currentProjectRoute?.projectId})} onOpenTerminalRequest={openTerminalRequest} resolvedTheme={resolvedTheme} onOpenProjectGitTasks={()=>setProjectGitTaskDrawerOpen(true)} onRefreshProjectGitTasks={refreshProjectGitTaskLogs} onOpenProjectWindow={openProjectWindow} onTitlebarProjectLocationChange={handleTitlebarProjectLocationChange} workspaceNavigation workspaceRoute={currentProjectRoute} workspaceArchived={directoryArchived.current} workspaceVisible={projectVisible} onWorkspaceNavigate={navigation.go} onWorkspaceOpenProject={navigation.openProject} onOpenCodexSession={openManagedTaskCodexConversation} /></WorkspaceVisibilityProvider></div>
+          <div hidden={!isProjects}><ProjectDirectory visible={isProjects} archived={directoryArchived.current} mode="full" onNavigate={navigation.go} onCreate={createDirectoryProject} onOpen={navigation.openProject} onArchiveList={openArchiveDirectory} onLogs={openDirectoryLogs} onAction={directoryAction} /></div>
+          <div hidden={!projectVisible}><WorkspaceVisibilityProvider value={projectVisible}><ProjectOverview directoryControllerRef={directoryControllerRef} mode="full" projectWindow={!!projectWindowId} focusProjectId={currentProjectRoute?.projectId??null} onCreateProject={()=>setCreatingProject(true)} onOpenSettings={()=>openSettingsModule('services')} onOpenAiTools={()=>navigation.go({...globalPage('ai'),projectFilter:currentProjectRoute?.projectId})} onOpenTerminalRequest={openTerminalRequest} resolvedTheme={resolvedTheme} onOpenProjectGitTasks={()=>setProjectGitTaskDrawerOpen(true)} onRefreshProjectGitTasks={refreshProjectGitTaskLogs} onOpenProjectWindow={openProjectWindow} onTitlebarProjectLocationChange={handleTitlebarProjectLocationChange} workspaceNavigation workspaceRoute={currentProjectRoute} workspaceArchived={directoryArchived.current} workspaceVisible={projectVisible} onWorkspaceNavigate={navigation.go} onWorkspaceOpenProject={navigation.openProject} onOpenCodexSession={openManagedTaskCodexConversation} /></WorkspaceVisibilityProvider></div>
           {renderGlobalPage()}
           {aiVisited || aiVisible ? <div hidden={!aiVisible}><div className="workspace-page-heading"><Typography.Title level={2}>AI 工作台</Typography.Title><Space wrap><Select aria-label="筛选 AI 项目" allowClear placeholder="全部项目" value={aiRoute.projectFilter} style={{minWidth:180}} options={projects.filter(project=>aiShowArchivedProjects||!project.archivedAt).map(project=>({value:project.id,label:project.archivedAt?`${project.name}（已归档）`:project.name}))} onChange={projectFilter=>navigation.go({...aiRoute,projectFilter,entityId:undefined})} /><Checkbox checked={aiShowArchivedProjects} onChange={event=>setAiShowArchivedProjects(event.target.checked)}>显示已归档项目</Checkbox><Select aria-label="筛选 AI 工具" value={aiToolFilter} onChange={setAiToolFilter} options={[{value:'',label:'全部工具'},{value:'codex',label:'Codex'},{value:'cursor',label:'Cursor'}]} /><Button onClick={()=>navigation.go(globalPage('settings','ai-accounts'))}>账号与额度</Button><Button onClick={()=>navigation.go(globalPage('ai','assistant'))}>AI 助手</Button>{navigation.origin?<Button onClick={navigation.returnToOrigin}>返回来源</Button>:null}</Space></div>
             {aiToolFilter==='cursor'&&aiRoute.page==='sessions'?<Alert type="info" showIcon message="Cursor 不读取历史会话" description="可在运行动态和工作目录中查看现有 Agent、Git 提醒和项目关联。"/>:null}
@@ -23752,6 +23767,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
             )}
             {!loadingWorkspace && activeKey === 'settings' && (
               <SettingsPanel
+                showAppModeSwitcherSetting
                 activeModule={settingsActiveModule}
                 onActiveModuleChange={setSettingsActiveModule}
                 onBack={closeSettings}
