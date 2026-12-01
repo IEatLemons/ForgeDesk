@@ -11063,9 +11063,10 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
   ))) => void
 }): JSX.Element {
   const { updateRepository } = useForgeDeskStore()
-  const [repositoryId, setRepositoryId] = useState(repositories[0]?.id ?? '')
-  const pushModalWasOpenRef = useRef(false)
+  const [repositoryId, setRepositoryId] = useState('')
   const [status, setStatus] = useState<GitWorkspaceStatus | null>(null)
+  const [branchSnapshot, setBranchSnapshot] = useState<{ repositoryId: string; branches: string[] } | null>(null)
+  const [refreshCount, setRefreshCount] = useState(0)
   const [pushRemote, setPushRemote] = useState<string[]>([])
   const [pushMode, setPushMode] = useState<'branch' | 'all-local-refs'>('branch')
   const [pushBranch, setPushBranch] = useState('')
@@ -11075,52 +11076,29 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
   const [loadingStatus, setLoadingStatus] = useState(false)
   const [loadingTagRecommendation, setLoadingTagRecommendation] = useState(false)
   const [working, setWorking] = useState(false)
-  const selectedRepository = repositories.find((repository) => repository.id === repositoryId) ?? repositories[0] ?? null
-  const pushTargets = status?.pushTargets ?? selectedRepository?.pushTargets ?? []
+  const selectedRepository = repositories.find((repository) => repository.id === repositoryId)
+    ?? repositories.find((repository) => repository.id === initialRepositoryId)
+    ?? repositories[0]
+    ?? null
+  const selectedStatus = status?.repositoryId === selectedRepository?.id ? status : null
+  const pushTargets = selectedStatus?.pushTargets ?? selectedRepository?.pushTargets ?? []
   const pushableTargets = getPushableTargets(pushTargets)
   const remoteOptions = createPushRemoteOptions(selectedRepository?.remotes ?? [], pushMode === 'branch' ? pushTargets : [])
-  const currentBranch = getCurrentBranchName(selectedRepository, status)
-  const localBranches = createBranchOptions([...(selectedRepository?.branches ?? []), currentBranch])
+  const currentBranch = getCurrentBranchName(selectedRepository, selectedStatus)
+  const branchNames = branchSnapshot && branchSnapshot.repositoryId === selectedRepository?.id ? branchSnapshot.branches : []
+  const localBranches = createBranchOptions(branchNames)
   const localTagCount = tagRecommendation?.localTagCount ?? 0
-  const pushReady = Boolean(selectedRepository && (pushMode === 'all-local-refs'
+  const pushReady = Boolean(selectedRepository && !loadingStatus && (pushMode === 'all-local-refs'
     ? canPushAllLocalRefsSelection(pushRemote, selectedRepository.remotes, localBranches.length)
-    : canPushBranchSelection(pushRemote, selectedRepository.remotes, pushBranch, pushTargetBranch)))
+    : branchNames.includes(pushBranch) && canPushBranchSelection(pushRemote, selectedRepository.remotes, pushBranch, pushTargetBranch)))
   const tagOptions = createReleaseTagOptions(tagRecommendation)
 
   useEffect(() => {
-    const wasOpen = pushModalWasOpenRef.current
-    pushModalWasOpenRef.current = open
-
     if (!open) {
-      return
-    }
-
-    if (repositories.length === 0) {
       setRepositoryId('')
-      setStatus(null)
-      return
-    }
-
-    const preferredRepositoryId = initialRepositoryId && repositories.some((repository) => repository.id === initialRepositoryId)
-      ? initialRepositoryId
-      : ''
-
-    if (!wasOpen) {
       setPushMode('branch')
     }
-
-    setRepositoryId((current) => {
-      if (!wasOpen && preferredRepositoryId) {
-        return preferredRepositoryId
-      }
-
-      if (repositories.some((repository) => repository.id === current)) {
-        return current
-      }
-
-      return preferredRepositoryId || repositories[0].id
-    })
-  }, [initialRepositoryId, open, repositories])
+  }, [open])
 
   useEffect(() => {
     if (!open || !selectedRepository || !window.forgeDesk) {
@@ -11139,39 +11117,50 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
       .finally(() => setLoadingTagRecommendation(false))
   }, [open, selectedRepository?.id])
 
-  async function refreshWorkspaceStatus(): Promise<void> {
-    if (!selectedRepository || !window.forgeDesk) {
-      return
-    }
-
-    setLoadingStatus(true)
-
-    try {
-      const nextStatus = await window.forgeDesk.getRepositoryWorkspaceStatus(selectedRepository.id)
-      const target = getPreferredPushTarget(selectedRepository, nextStatus)
-      setStatus(nextStatus)
-      setPushRemote(getDefaultPushRemoteSelection(selectedRepository.remotes))
-      setPushBranch(target.branch)
-      setPushTargetBranch(target.branch)
-    } catch (error) {
-      message.error(getErrorMessage(error))
-    } finally {
-      setLoadingStatus(false)
-    }
-  }
-
   useEffect(() => {
-    if (!open || !selectedRepository) {
+    setStatus(null)
+    setBranchSnapshot(null)
+
+    if (!open || !selectedRepository || !window.forgeDesk) {
+      setLoadingStatus(false)
       return
     }
 
-    const target = getPreferredPushTarget(selectedRepository)
-    setStatus(null)
-    setPushRemote(getDefaultPushRemoteSelection(selectedRepository?.remotes ?? []))
-    setPushBranch(target.branch)
-    setPushTargetBranch(target.branch)
-    refreshWorkspaceStatus()
-  }, [open, selectedRepository?.id])
+    const repository = selectedRepository
+    let cancelled = false
+    setLoadingStatus(true)
+    setPushRemote(getDefaultPushRemoteSelection(repository.remotes))
+    setPushBranch('')
+    setPushTargetBranch('')
+
+    void Promise.all([
+      window.forgeDesk.getRepositoryWorkspaceStatus(repository.id),
+      window.forgeDesk.listRepositoryLocalBranches(repository.id)
+    ]).then(([nextStatus, branches]) => {
+      if (cancelled) {
+        return
+      }
+
+      const preferredBranch = getPreferredPushTarget(repository, nextStatus).branch
+      const branch = [preferredBranch, nextStatus.branch].find((name) => branches.includes(name)) ?? ''
+      setStatus(nextStatus)
+      setBranchSnapshot({ repositoryId: repository.id, branches })
+      setPushBranch(branch)
+      setPushTargetBranch(branch)
+    }).catch((error) => {
+      if (!cancelled) {
+        message.error(getErrorMessage(error))
+      }
+    }).finally(() => {
+      if (!cancelled) {
+        setLoadingStatus(false)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [open, selectedRepository?.id, refreshCount])
 
   function getSelectedRemoteNames(): string[] {
     return selectedRepository ? resolveSelectedPushRemoteNames(pushRemote, selectedRepository.remotes) : []
@@ -11268,7 +11257,7 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
         <Button key="cancel" onClick={onClose}>
           取消
         </Button>,
-        <Button key="refresh" icon={<ReloadOutlined />} loading={loadingStatus} onClick={refreshWorkspaceStatus}>
+        <Button key="refresh" icon={<ReloadOutlined />} loading={loadingStatus} onClick={() => setRefreshCount((count) => count + 1)}>
           刷新状态
         </Button>,
         <Button key="push" type="primary" icon={<UploadOutlined />} loading={working} disabled={!pushReady} onClick={requestPush}>
@@ -11318,6 +11307,8 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
                   value={pushBranch || undefined}
                   placeholder="选择本地分支"
                   options={localBranches}
+                  loading={loadingStatus}
+                  disabled={loadingStatus}
                   onChange={(branch) => {
                     setPushBranch(branch)
                     setPushTargetBranch(branch)
@@ -11326,7 +11317,7 @@ function GitPushModal({ open, repositories, initialRepositoryId, onClose, onChan
               </label>
               <label>
                 <Typography.Text type="secondary">远端目标分支</Typography.Text>
-                <Input value={pushTargetBranch} placeholder="目标分支" onChange={(event) => setPushTargetBranch(event.target.value)} />
+                <Input value={pushTargetBranch} disabled={loadingStatus} placeholder="目标分支" onChange={(event) => setPushTargetBranch(event.target.value)} />
               </label>
             </>
           ) : (

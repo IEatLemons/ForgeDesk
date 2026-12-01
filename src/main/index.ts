@@ -7456,6 +7456,11 @@ registerGitIpc('repository:remote:delete', async (_event, repositoryId: string, 
 
 registerGitIpc('repository:remote:fetch', async (_event, repositoryId: string, remoteName?: string, operationId?: string): Promise<RepositoryRecord> => fetchRepositoryRemote(repositoryId, remoteName, operationId))
 
+registerGitIpc('repository:branches:local', async (_event, repositoryId: string): Promise<string[]> => {
+  const { localPath } = getRepositoryOrThrow(repositoryId)
+  return parseBranchList(await runGitInPathStrict(localPath, ['for-each-ref', '--format=%(refname:strip=2)', 'refs/heads']))
+})
+
 registerGitIpc('repository:branch:prune', async (_event, repositoryId: string, operationId?: string): Promise<GitBranchPruneResult> => pruneRepositoryBranches(repositoryId, operationId))
 
 registerGitIpc('repository:branch:switch', async (_event, repositoryId: string, input: GitBranchSwitchInput): Promise<RepositoryRecord> => switchRepositoryBranch(repositoryId, input))

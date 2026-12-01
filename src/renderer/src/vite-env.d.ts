@@ -2925,6 +2925,7 @@ interface Window {
     saveRepositoryRemote: (input: RepositoryRemoteInput) => Promise<RepositoryRecord>
     deleteRepositoryRemote: (repositoryId: string, remoteName: string) => Promise<RepositoryRecord>
     fetchRepositoryRemote: (repositoryId: string, remoteName?: string, operationId?: string) => Promise<RepositoryRecord>
+    listRepositoryLocalBranches: (repositoryId: string) => Promise<string[]>
     pruneRepositoryBranches: (repositoryId: string, operationId?: string) => Promise<GitBranchPruneResult>
     switchRepositoryBranch: (repositoryId: string, input: GitBranchSwitchInput) => Promise<RepositoryRecord>
     runRepositoryGitCommand: (input: GitCommandRequest) => Promise<GitCommandResult>
