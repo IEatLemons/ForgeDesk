@@ -1,3 +1,4 @@
+import { MobileAccessPanel } from './mobile-access-panel'
 import { CommitGraphCell, GitGraphHeader, GitGraphScroll, GitParentRelations, useGitGraphLayout } from './git-graph-controls'
 import { message } from './app-message'
 import { configurationTargets, type ConfigurationRequest } from './configuration-guidance'
@@ -497,6 +498,7 @@ type SettingsModuleKey =
   | 'updates'
   | 'log-refresh'
   | 'menu-bar'
+  | 'mobile-access'
 type SettingsOverviewModuleKey = SettingsModuleKey
 type SettingsCategoryKey = 'system' | 'development' | 'integrations' | 'maintenance'
 type SettingsStatusKind = 'loading' | 'not-configured' | 'saved' | 'verified' | 'attention' | 'error' | 'disabled'
@@ -534,7 +536,7 @@ const settingsOverviewCategories: SettingsOverviewCategory[] = [
     key: 'system',
     title: '界面与系统',
     description: '控制 ForgeDesk 的外观、系统能力和日常视图。',
-    keys: ['appearance', 'menu-bar', 'log-refresh']
+    keys: ['appearance', 'menu-bar', 'log-refresh', 'mobile-access']
   },
   {
     key: 'development',
@@ -569,6 +571,13 @@ const settingsModuleDefinitions: SettingsModuleDefinition[] = [
     category: 'system',
     title: '菜单栏整理',
     description: '隐藏、显示和整理 macOS 菜单栏项目。',
+    icon: <DesktopOutlined />
+  },
+  {
+    key: 'mobile-access',
+    category: 'system',
+    title: '手机访问',
+    description: '通过你的中转服务器连接手机 App。',
     icon: <DesktopOutlined />
   },
   {
@@ -4689,6 +4698,8 @@ function SettingsPanel({
           return { status: { kind: 'verified', label: '已启用' }, secondary: `已发现 ${menuBarStatus.items.length} 个项目` }
         }
         return { status: { kind: 'disabled', label: '未启用' }, secondary: '可在详情中开启' }
+      case 'mobile-access':
+        return { status: { kind: 'saved', label: '设备设置' } }
       case 'log-refresh':
         return gitLogRefreshPreferences.autoRefreshEnabled
           ? { status: { kind: 'saved', label: '已开启' }, secondary: `每 ${gitLogRefreshPreferences.intervalSeconds} 秒刷新` }
@@ -5983,6 +5994,8 @@ function SettingsPanel({
         return renderAiModule()
       case 'updates':
         return renderUpdatesModule()
+      case 'mobile-access':
+        return <MobileAccessPanel />
       default:
         return renderAppearanceModule()
     }

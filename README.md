@@ -95,7 +95,11 @@ git push origin v<version>
 
 版本标签会自动触发 GitHub Actions：每个 Runner 检测自己的系统并构建 macOS Universal、Windows x64 或 Linux x64 包。三组产物和自动更新清单全部验证通过后，工作流才会公开 GitHub Release；任一平台失败时不会发布半成品。
 
-## Android APK
+## 手机访问
+
+ForgeDesk 手机 App 支持 iOS 和 Android，通过自托管中转连接电脑。在手机上可查看和编辑已有项目，以及创建、编辑和完成任务。部署、构建和配对步骤见 [手机访问指南](docs/mobile-access.md)。
+
+## Android WebView APK
 
 The Android build is a WebView shell around the renderer bundle. It is intended for mobile viewing and keeps the existing Electron desktop build unchanged. Build it with:
 

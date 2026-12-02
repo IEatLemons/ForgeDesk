@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir, hostname, tmpdir } from 'node:os'
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import Database from 'better-sqlite3'
 import simpleGit from 'simple-git'
@@ -129,6 +129,9 @@ import {
 } from './codex-project-monitor'
 import { CursorMonitorService } from './cursor-monitor'
 import { registerTaskWorkspace } from './task-workspace-ipc'
+import { MobileAccessService } from './mobile-access'
+import { createMobileDataHandler } from './mobile-access-data'
+import type { MobileAccessApi } from '../shared/mobile-access'
 import {
   deleteProjectGroup,
   listProjectGroups,
@@ -1204,6 +1207,7 @@ async function requestAppQuit(ownerWindow: BrowserWindow | null = getPrimaryWind
   }
 
   forceQuitRequested = true
+  mobileAccess.setAvailable(false)
   await stopRunningCloseGuardActivities()
   await withShutdownTimeout(
     stopCodexApiService(app.getPath('userData'), false),
@@ -1230,6 +1234,8 @@ async function requestWindowDismiss(targetWindow: BrowserWindow | null = getPrim
 
   if (source === 'shortcut' || process.platform === 'darwin') {
     targetWindow.hide()
+    mobileAccessHiddenWindows.add(targetWindow)
+    refreshMobileAccessAvailability()
     return
   }
 
@@ -1265,6 +1271,8 @@ function showOrCreatePrimaryWindow(): void {
   }
 
   window.show()
+  mobileAccessHiddenWindows.delete(window)
+  refreshMobileAccessAvailability()
   window.focus()
 }
 
@@ -3165,6 +3173,29 @@ function createWindow(show = true, projectId?: string): void {
   })
 
   attachWindowCloseGuard(mainWindow)
+  mobileAccessWindows.add(mainWindow)
+  if (!show) mobileAccessHiddenWindows.add(mainWindow)
+  mainWindow.on('show', () => {
+    mobileAccessHiddenWindows.delete(mainWindow)
+    refreshMobileAccessAvailability()
+  })
+  mainWindow.on('hide', () => {
+    mobileAccessHiddenWindows.add(mainWindow)
+    refreshMobileAccessAvailability()
+  })
+  mainWindow.on('focus', () => {
+    if (mainWindow.isVisible()) mobileAccessHiddenWindows.delete(mainWindow)
+    refreshMobileAccessAvailability()
+  })
+  mainWindow.on('blur', () => setImmediate(refreshMobileAccessAvailability))
+  mainWindow.on('minimize', refreshMobileAccessAvailability)
+  mainWindow.on('restore', refreshMobileAccessAvailability)
+  mainWindow.once('closed', () => {
+    mobileAccessWindows.delete(mainWindow)
+    mobileAccessHiddenWindows.delete(mainWindow)
+    refreshMobileAccessAvailability()
+  })
+  refreshMobileAccessAvailability()
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
@@ -7321,35 +7352,31 @@ registerGitIpc(
   }
 )
 
-registerGitIpc(
-  'projects:update',
-  async (_event, input: { id: string; name?: string; workspacePath?: string; description?: string; owner?: string }): Promise<WorkspaceSnapshot> => {
-    const existing = getDatabase().prepare('SELECT * FROM projects WHERE id = ?').get(input.id) as Record<string, unknown> | undefined
+type ProjectRecordPatch = { id: string; name?: string; workspacePath?: string; description?: string; owner?: string }
 
-    if (!existing) {
-      throw new Error('项目不存在')
-    }
+function updateProjectRecord(input: ProjectRecordPatch): void {
+  const db = getDatabase()
+  const existing = db.prepare('SELECT * FROM projects WHERE id = ?').get(input.id) as Record<string, unknown> | undefined
+  if (!existing) throw new Error('项目不存在')
 
-    getDatabase()
-      .prepare(
-        `
-        UPDATE projects
-        SET name = ?, workspace_path = ?, description = ?, owner = ?, updated_at = ?
-        WHERE id = ?
-      `
-      )
-      .run(
-        input.name?.trim() || String(existing.name),
-        input.workspacePath ? resolve(expandHomePath(input.workspacePath.trim())) : String(existing.workspace_path),
-        input.description ?? String(existing.description ?? ''),
-        input.owner ?? String(existing.owner ?? ''),
-        new Date().toISOString(),
-        input.id
-      )
+  db.prepare(`
+    UPDATE projects
+    SET name = ?, workspace_path = ?, description = ?, owner = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    input.name?.trim() || String(existing.name),
+    input.workspacePath ? resolve(expandHomePath(input.workspacePath.trim())) : String(existing.workspace_path),
+    input.description ?? String(existing.description ?? ''),
+    input.owner ?? String(existing.owner ?? ''),
+    new Date().toISOString(),
+    input.id
+  )
+}
 
-    return publishProjectCatalog()
-  }
-)
+registerGitIpc('projects:update', async (_event, input: ProjectRecordPatch): Promise<WorkspaceSnapshot> => {
+  updateProjectRecord(input)
+  return publishProjectCatalog()
+})
 
 registerGitIpc(
   'projects:favorite',
@@ -8421,6 +8448,36 @@ ipcMain.handle('codex:runtime:status', async (_event, verify = false): Promise<A
 const taskWorkspace = registerTaskWorkspace(getDatabase, () =>
   listProjects().map(({ id, name, archivedAt }) => ({ id, name, archivedAt })))
 
+const mobileAccess = new MobileAccessService({
+  database: getDatabase,
+  status: () => ({ computerName: hostname(), taskWorkspaceReady: taskWorkspace.get().ready() }),
+  readData: createMobileDataHandler({
+    db: getDatabase, projects: listProjects, tasks: taskWorkspace.get,
+    updateProject: updateProjectRecord, publishProjects: publishProjectCatalog
+  }),
+  secretCodec: {
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
+      && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+    encryptString: value => safeStorage.encryptString(value),
+    decryptString: value => safeStorage.decryptString(value)
+  }
+})
+const mobileAccessWindows = new Set<BrowserWindow>()
+const mobileAccessHiddenWindows = new Set<BrowserWindow>()
+let mobileAccessSuspended = false
+
+function refreshMobileAccessAvailability(): void {
+  mobileAccess.setAvailable(!forceQuitRequested && !mobileAccessSuspended &&
+    [...mobileAccessWindows].some(window => !window.isDestroyed() && !mobileAccessHiddenWindows.has(window)
+      && (window.isVisible() || window.isMinimized())))
+}
+
+ipcMain.handle('mobile-access:state', () => mobileAccess.state())
+ipcMain.handle('mobile-access:save', (_event, input: Parameters<MobileAccessApi['saveMobileAccess']>[0]) => mobileAccess.save(input))
+ipcMain.handle('mobile-access:invite', () => mobileAccess.invite())
+ipcMain.handle('mobile-access:pair', (_event, input: Parameters<MobileAccessApi['resolveMobilePairing']>[0]) => mobileAccess.resolvePairing(input))
+ipcMain.handle('mobile-access:revoke', (_event, id: string) => mobileAccess.revoke(id))
+
 ipcMain.handle('codex:activity:snapshot', async (): Promise<CodexActivitySnapshot> => codexActivityService.snapshot())
 
 ipcMain.handle('codex:sessions:list', async (): Promise<CodexSessionsSnapshot> => codexSessionService.list())
@@ -9188,6 +9245,15 @@ app.whenReady().then(async () => {
   }
 
   installApplicationMenu()
+  powerMonitor.on('suspend', () => {
+    mobileAccessSuspended = true
+    refreshMobileAccessAvailability()
+  })
+  powerMonitor.on('resume', () => {
+    mobileAccessSuspended = false
+    refreshMobileAccessAvailability()
+  })
+
   const openedAsHidden = app.isPackaged && app.getLoginItemSettings().wasOpenedAsHidden
   createWindow(!openedAsHidden)
   void refreshCodexProjectMonitor(false).catch((error) => console.warn('Initial Codex project monitor check skipped', error))
@@ -9221,6 +9287,7 @@ app.on('before-quit', (event) => {
 })
 
 app.on('will-quit', () => {
+  mobileAccess.setAvailable(false)
   if (database) getRailwayOAuthManager(database).cancelLogin()
   releaseSingleProcessFileLock?.()
   resourceMonitorService.stop()

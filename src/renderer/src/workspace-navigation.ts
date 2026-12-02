@@ -26,7 +26,7 @@ export const TOOL_DIRECTORY: DirectoryItem[] = [
   { key: 'diagnostics', label: '本机诊断', children: [{ key: 'system-monitor', label: '电脑监控' }, { key: 'system-cleanup', label: '系统清理' }, { key: 'system-info', label: '系统信息' }, { key: 'cli-environment', label: '命令行环境' }] }
 ]
 export const SETTINGS_DIRECTORY: DirectoryItem[] = [
-  { key: 'display', label: '界面与系统', children: [{ key: 'appearance', label: '外观' }, { key: 'menu-bar', label: '菜单栏整理' }, { key: 'log-refresh', label: 'Git 刷新设置' }] },
+  { key: 'display', label: '界面与系统', children: [{ key: 'appearance', label: '外观' }, { key: 'menu-bar', label: '菜单栏整理' }, { key: 'log-refresh', label: 'Git 刷新设置' }, { key: 'mobile-access', label: '手机访问' }] },
   { key: 'credentials', label: '身份凭据', children: [{ key: 'ai-accounts', label: 'AI 账号与额度' }, { key: 'git', label: 'Git 身份与环境' }, { key: 'github', label: 'GitHub Token' }, { key: 'private', label: 'SSH 私钥' }, { key: 'public', label: 'SSH 公钥' }, { key: 'config', label: 'SSH config' }, { key: 'gpg', label: 'GPG 签名' }, { key: 'codemagic', label: 'Codemagic 凭据' }] },
   { key: 'integrations', label: '外部集成', children: [{ key: 'plane', label: 'Plane' }, { key: 'oa', label: 'Lark / 飞书' }, { key: 'ai', label: 'AI 模型配置' }] },
   { key: 'maintenance', label: '数据与维护', children: [{ key: 'updates', label: '应用更新' }, { key: 'layout', label: '布局恢复' }] }
