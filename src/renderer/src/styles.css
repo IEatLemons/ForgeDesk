@@ -5343,7 +5343,8 @@ button.app-status-bar-item:hover {
 }
 
 .system-monitor-hardware-card {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 188px;
   background: var(--panel-bg);
@@ -5391,8 +5392,65 @@ button.app-status-bar-item:hover {
 
 .system-monitor-hardware-toggle {
   justify-content: space-between;
+  margin-top: auto;
   padding: 10px 16px 14px;
   border-top: 1px solid var(--app-border);
+}
+
+.system-monitor-chip-map {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 16px 10px;
+  color: var(--app-muted);
+  font-size: 11px;
+}
+
+.system-monitor-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+}
+
+.system-monitor-chip-cells {
+  display: grid;
+  grid-template-columns: repeat(3, 5px);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.system-monitor-chip-cells.is-performance { grid-template-columns: repeat(2, 5px); }
+
+.system-monitor-chip-map .is-cool { --chip-temperature-color: #408fff; }
+.system-monitor-chip-map .is-normal { --chip-temperature-color: #4ca92c; }
+.system-monitor-chip-map .is-warm { --chip-temperature-color: #e0a925; }
+.system-monitor-chip-map .is-critical { --chip-temperature-color: #ed514c; }
+.system-monitor-chip-map .is-unavailable { --chip-temperature-color: var(--app-muted); }
+
+.system-monitor-chip-cell {
+  display: grid;
+  position: relative;
+  width: 5px;
+  height: 5px;
+  place-items: center;
+}
+
+.system-monitor-chip-pixel {
+  width: 1px;
+  height: 1px;
+  background: var(--chip-temperature-color);
+}
+
+.system-monitor-chip-accessible {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .system-monitor-metrics {

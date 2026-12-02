@@ -3,6 +3,7 @@ import { getServers } from 'node:dns'
 import { readFile } from 'node:fs/promises'
 import { arch, cpus, freemem, homedir, hostname, loadavg, networkInterfaces, platform, release, totalmem, uptime } from 'node:os'
 import { join } from 'node:path'
+import type { ChipTemperatures } from '../shared/chip-temperatures'
 
 export type SystemMonitorStatus = 'healthy' | 'warning' | 'critical'
 
@@ -146,6 +147,7 @@ export type SystemMonitorSnapshot = {
   statusMessage: string
   system: SystemMonitorSystemInfo
   cpu: SystemMonitorCpuInfo
+  chipTemperatures?: ChipTemperatures
   memory: SystemMonitorMemoryInfo
   disks: SystemMonitorDiskVolume[]
   diskError: string
@@ -1093,13 +1095,42 @@ export function getSystemMonitorStatusMessage(status: SystemMonitorStatus): stri
   }
 }
 
+function isTemperatureGroup(value: unknown): value is Array<number | null> {
+  return Array.isArray(value) && value.every((reading) => reading === null ||
+    (typeof reading === 'number' && reading >= 1 && reading <= 125))
+}
+
+async function readChipTemperatures(helperPath: string, runner: ExecFileRunner): Promise<ChipTemperatures | undefined> {
+  const { error, stdout } = await runCommand(runner, helperPath, ['--chip-temperatures'])
+  if (error) return undefined
+
+  try {
+    const readings = JSON.parse(stdout)
+    if (!readings) return undefined
+    const { efficiency, performance, gpu } = readings
+    if (!isTemperatureGroup(efficiency) || !isTemperatureGroup(performance) || !isTemperatureGroup(gpu)) return undefined
+    if (![efficiency, performance, gpu].some((group) => group.some((reading) => reading !== null))) return undefined
+    return { efficiency, performance, gpu }
+  } catch {
+    return undefined
+  }
+}
+
 export async function collectSystemMonitorSnapshot(
   appContext: SystemMonitorAppContext,
-  options: { execFileRunner?: ExecFileRunner; now?: Date; currentPlatform?: NodeJS.Platform; fetchImpl?: typeof fetch; includeDiskDetails?: boolean } = {}
+  options: {
+    execFileRunner?: ExecFileRunner
+    now?: Date
+    currentPlatform?: NodeJS.Platform
+    fetchImpl?: typeof fetch
+    includeDiskDetails?: boolean
+    temperatureHelperPath?: string
+  } = {}
 ): Promise<SystemMonitorSnapshot> {
   const execFileRunner = options.execFileRunner ?? createDefaultExecFileRunner()
-  const [memory, diskResult, network] = await Promise.all([
-    readMemoryInfo(execFileRunner, options.currentPlatform ?? platform()),
+  const currentPlatform = options.currentPlatform ?? platform()
+  const [memory, diskResult, network, chipTemperatures] = await Promise.all([
+    readMemoryInfo(execFileRunner, currentPlatform),
     readDiskVolumes({
       currentPlatform: options.currentPlatform,
       execFileRunner: options.execFileRunner,
@@ -1108,7 +1139,10 @@ export async function collectSystemMonitorSnapshot(
     readNetworkInfo(execFileRunner, {
       currentPlatform: options.currentPlatform,
       fetchImpl: options.fetchImpl
-    })
+    }),
+    currentPlatform === 'darwin' && options.temperatureHelperPath
+      ? readChipTemperatures(options.temperatureHelperPath, options.execFileRunner ?? createDefaultExecFileRunner(2500))
+      : undefined
   ])
   const status = resolveSystemMonitorStatus(memory, diskResult.volumes)
 
@@ -1124,6 +1158,7 @@ export async function collectSystemMonitorSnapshot(
     },
     checkedAt: (options.now ?? new Date()).toISOString(),
     cpu: createCpuInfo(),
+    ...(chipTemperatures ? { chipTemperatures } : {}),
     diskError: diskResult.error,
     disks: diskResult.volumes,
     memory,

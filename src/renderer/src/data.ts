@@ -1,3 +1,5 @@
+import type { ChipTemperatures } from '../../shared/chip-temperatures'
+
 export type ProjectStatus = 'ready' | 'needs-setup' | 'warning'
 
 export type Project = {
@@ -741,6 +743,7 @@ export type SystemMonitorSnapshot = {
     uptimeSeconds: number
   }
   cpu: SystemMonitorCpuInfo
+  chipTemperatures?: ChipTemperatures
   memory: SystemMonitorMemoryInfo
   disks: SystemMonitorDiskVolume[]
   diskError: string

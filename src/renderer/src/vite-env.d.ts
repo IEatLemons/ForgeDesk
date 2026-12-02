@@ -506,6 +506,7 @@ type SystemMonitorSnapshot = {
     uptimeSeconds: number
   }
   cpu: SystemMonitorCpuInfo
+  chipTemperatures?: import('../../shared/chip-temperatures').ChipTemperatures
   memory: SystemMonitorMemoryInfo
   disks: SystemMonitorDiskVolume[]
   diskError: string
@@ -3144,7 +3145,7 @@ interface Window {
     getMarketDataSnapshot: (period?: MarketPeriod) => Promise<MarketDataSnapshot>
     refreshOverviewNews: () => Promise<OverviewNewsReport>
     refreshOverviewProjects: () => Promise<OverviewProjectReport>
-    getSystemMonitorSnapshot: (includeDiskDetails?: boolean) => Promise<SystemMonitorSnapshot>
+    getSystemMonitorSnapshot: (includeDiskDetails?: boolean, includeChipTemperatures?: boolean) => Promise<SystemMonitorSnapshot>
     listCurrentResourceProcesses: () => Promise<ResourceProcess[]>
     listResourceHistory: (range?: { from?: string; to?: string }) => Promise<ResourceHistoryPoint[]>
     importLegacyResourceHistory: (points: Array<{ checkedAt: string; cpuLoadPercent: number; memoryUsagePercent: number; storageUsagePercent: number }>) => Promise<number>

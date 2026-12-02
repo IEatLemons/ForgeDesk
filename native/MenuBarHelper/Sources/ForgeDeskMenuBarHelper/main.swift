@@ -424,6 +424,12 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
+if CommandLine.arguments.dropFirst().elementsEqual(["--chip-temperatures"]) {
+  let data = try JSONEncoder().encode(ChipTemperatures.read())
+  FileHandle.standardOutput.write(data)
+  exit(EXIT_SUCCESS)
+}
+
 let app = NSApplication.shared
 let delegate = HelperAppDelegate()
 app.delegate = delegate

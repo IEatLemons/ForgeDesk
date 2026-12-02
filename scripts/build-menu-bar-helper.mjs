@@ -3,7 +3,8 @@ import { dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 const root = process.cwd()
-const sourcePath = join(root, 'native', 'MenuBarHelper', 'Sources', 'ForgeDeskMenuBarHelper', 'main.swift')
+const sourceDirectory = join(root, 'native', 'MenuBarHelper', 'Sources', 'ForgeDeskMenuBarHelper')
+const sourcePaths = ['main.swift', 'ChipTemperatures.swift'].map((file) => join(sourceDirectory, file))
 const plistPath = join(root, 'native', 'MenuBarHelper', 'Info.plist')
 const appPath = join(root, 'resources', 'MenuBarHelper', 'ForgeDeskMenuBarHelper.app')
 const executablePath = join(appPath, 'Contents', 'MacOS', 'ForgeDeskMenuBarHelper')
@@ -33,7 +34,7 @@ if (process.platform !== 'darwin') {
   process.exit(0)
 }
 
-if (!existsSync(sourcePath) || !existsSync(plistPath)) {
+if (sourcePaths.some((path) => !existsSync(path)) || !existsSync(plistPath)) {
   throw new Error('ForgeDesk menu bar helper sources are missing.')
 }
 
@@ -49,11 +50,12 @@ if (process.env.FORGEDESK_MAC_UNIVERSAL === '1') {
 
   for (const [triple, outputPath] of [['arm64-apple-macos11.0', arm64Path], ['x86_64-apple-macos11.0', x64Path]]) {
     run('swiftc', [
-      sourcePath,
+      ...sourcePaths,
       '-O',
       '-target', triple,
       '-framework', 'AppKit',
       '-framework', 'ApplicationServices',
+      '-framework', 'IOKit',
       '-o', outputPath
     ])
   }
@@ -63,10 +65,11 @@ if (process.env.FORGEDESK_MAC_UNIVERSAL === '1') {
   rmSync(x64Path, { force: true })
 } else {
   run('swiftc', [
-    sourcePath,
+    ...sourcePaths,
     '-O',
     '-framework', 'AppKit',
     '-framework', 'ApplicationServices',
+    '-framework', 'IOKit',
     '-o', executablePath
   ])
 }
