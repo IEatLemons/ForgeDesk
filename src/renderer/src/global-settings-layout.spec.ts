@@ -13,7 +13,7 @@ describe('global settings layout', () => {
     const settingsPanelSource = source.match(/function SettingsPanel\([\s\S]*?\n}\n\nfunction /)?.[0] ?? ''
 
     assert.match(source, /type SettingsOverviewCategory/)
-    assert.match(source, /title: '界面与系统'[\s\S]*keys: \['appearance', 'menu-bar', 'log-refresh'\]/)
+    assert.match(source, /title: '界面与系统'[\s\S]*keys: \['appearance', 'menu-bar', 'log-refresh', 'mobile-access'\]/)
     assert.match(source, /title: '开发环境与凭据'[\s\S]*keys: \['git', 'github', 'private', 'public', 'gpg', 'config', 'codemagic'\]/)
     assert.match(source, /title: '外部集成'[\s\S]*keys: \['plane', 'oa', 'ai'\]/)
     assert.match(source, /title: '应用维护'[\s\S]*keys: \['updates'\]/)

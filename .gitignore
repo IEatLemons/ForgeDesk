@@ -17,3 +17,9 @@ android/app/src/main/assets/renderer
 *.sqlite3
 /sites-source-export-*.zip
 /exports/sites-source-*.zip
+
+/mobile/.expo/
+/mobile/android/
+/mobile/ios/
+/relay/.env
+/relay/.env.*

@@ -2876,7 +2876,7 @@ type MarketDataSnapshot = {
 }
 
 interface Window {
-  forgeDesk: import('../../shared/project-directory').ProjectDirectoryApi & { onTaskFocus: (listener: (id: string) => void) => () => void } & import('../../shared/task-workspace').TaskWorkspaceApi & import('../../shared/project-operations').ProjectOperationsApi & {
+  forgeDesk: import('../../shared/mobile-access').MobileAccessApi & import('../../shared/project-directory').ProjectDirectoryApi & { onTaskFocus: (listener: (id: string) => void) => () => void } & import('../../shared/task-workspace').TaskWorkspaceApi & import('../../shared/project-operations').ProjectOperationsApi & {
     getSystemCleanupSnapshot: () => Promise<import('../../shared/system-cleanup').SystemCleanupSnapshot>
     listDirectoryUsageVolumes: () => Promise<import('../../shared/directory-usage').DirectoryUsageVolumes>
     browseDirectoryUsage: (input: { path: string; refresh?: boolean }) => Promise<import('../../shared/directory-usage').DirectoryUsageSnapshot>

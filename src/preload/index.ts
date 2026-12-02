@@ -4,6 +4,7 @@ import type { CockpitImportInput } from '../shared/cockpit-import'
 import type { ServiceHealthCheckScope } from '../shared/service-health'
 import { contextBridge, ipcRenderer } from 'electron'
 import { parseGitIpcPayload } from './git-ipc'
+import type { MobileAccessApi } from '../shared/mobile-access'
 import type { TaskCommand, TaskHistoryQuery } from '../shared/task-workspace'
 
 function invokeGitIpc<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -39,6 +40,11 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   readProjectRuntimeLogs: (input: { projectId: string; targetId: string }) => ipcRenderer.invoke('project:runtime:logs', input),
   initializeTaskWorkspace: (legacy: Record<string, string>) => ipcRenderer.invoke('tasks:initialize', legacy),
   getTaskWorkspace: () => ipcRenderer.invoke('tasks:snapshot'),
+  getMobileAccess: () => ipcRenderer.invoke('mobile-access:state'),
+  saveMobileAccess: (input: Parameters<MobileAccessApi['saveMobileAccess']>[0]) => ipcRenderer.invoke('mobile-access:save', input),
+  createMobileInvitation: () => ipcRenderer.invoke('mobile-access:invite'),
+  resolveMobilePairing: (input: Parameters<MobileAccessApi['resolveMobilePairing']>[0]) => ipcRenderer.invoke('mobile-access:pair', input),
+  revokeMobileDevice: (id: string) => ipcRenderer.invoke('mobile-access:revoke', id),
   runTaskCommand: (command: TaskCommand) => ipcRenderer.invoke('tasks:command', command),
   getTaskHistory: (query?: TaskHistoryQuery) => ipcRenderer.invoke('tasks:history', query),
   addTaskAttachments: (taskId: string) => ipcRenderer.invoke('tasks:attachments:add', taskId),
