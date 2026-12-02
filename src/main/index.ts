@@ -202,7 +202,7 @@ import {
   type LarkBotRuntimeSettings,
   type LarkBotTask
 } from './lark-bot-service'
-import { MenuBarManagerService } from './menu-bar-manager'
+import { MenuBarManagerService, resolveMenuBarHelperExecutablePath } from './menu-bar-manager'
 import { collectCloseGuardActivities, createCloseGuardPrompt, type CloseGuardAction, type CloseGuardActivity } from './app-close-guard'
 import { acquireSingleProcessFileLock } from './instance-lock'
 import { isAppUpdateQuitRequested, registerAppUpdateIpc } from './app-updates'
@@ -8550,7 +8550,7 @@ ipcMain.handle('overview:projects:refresh', async (): Promise<OverviewProjectRep
   return summarizeOverviewProjects(app.getPath('userData'), settings, contexts)
 })
 
-ipcMain.handle('system-monitor:snapshot', async (_event, includeDiskDetails?: boolean): Promise<SystemMonitorSnapshot> =>
+ipcMain.handle('system-monitor:snapshot', async (_event, includeDiskDetails?: boolean, includeChipTemperatures?: boolean): Promise<SystemMonitorSnapshot> =>
   collectSystemMonitorSnapshot({
     appPath: app.getAppPath(),
     isDevelopmentBuild: !app.isPackaged,
@@ -8558,7 +8558,14 @@ ipcMain.handle('system-monitor:snapshot', async (_event, includeDiskDetails?: bo
     isPackaged: app.isPackaged,
     projectRoot: resolveForgeDeskProjectRoot(),
     version: app.getVersion()
-  }, { includeDiskDetails: includeDiskDetails === true })
+  }, {
+    includeDiskDetails: includeDiskDetails === true,
+    temperatureHelperPath: includeChipTemperatures === true ? resolveMenuBarHelperExecutablePath({
+      appPath: app.getAppPath(),
+      isPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath
+    }) : undefined
+  })
 )
 
 ipcMain.handle('system-resource:processes:current', async () => {

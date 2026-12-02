@@ -1,3 +1,4 @@
+import type { ChipTemperatures } from '../../shared/chip-temperatures'
 import { message } from './app-message'
 import { Alert, Badge, Button, Descriptions, Empty, Progress, Space, Spin, Switch, Tabs, Tag, Typography } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
@@ -31,6 +32,54 @@ import {
   type SystemMonitorHardwareKey,
   type SystemMonitorHistoryPoint
 } from './system-monitor-view'
+
+const chipTemperatureGroups = [
+  { key: 'efficiency', label: 'CPU 能效核区域', prefix: 'E', shortLabel: 'E' },
+  { key: 'performance', label: 'CPU 性能核', prefix: 'P', shortLabel: 'P' },
+  { key: 'gpu', label: 'GPU 区域', prefix: 'G', shortLabel: 'GPU' }
+] as const
+
+// Classify the rounded Celsius readings shown in the tooltips.
+const chipTemperatureLevels = [
+  { key: 'critical', min: 90, label: '特别高', color: '红色', range: '≥90°C' },
+  { key: 'warm', min: 75, label: '高', color: '黄色', range: '75–89°C' },
+  { key: 'normal', min: 45, label: '正常', color: '绿色', range: '45–74°C' },
+  { key: 'cool', min: 0, label: '偏冷', color: '蓝色', range: '<45°C' }
+] as const
+
+const chipTemperatureLegend = [...chipTemperatureLevels].reverse()
+  .map(({ color, label, range }) => `${color} ${label} ${range}`).join(' · ')
+
+function ChipTemperatureMap({ temperatures }: { temperatures?: ChipTemperatures }): JSX.Element {
+  return (
+    <section className="system-monitor-chip-map" aria-label="CPU 和 GPU 温度">
+      <span title={temperatures ? chipTemperatureLegend : undefined}>芯片温度</span>
+      {temperatures ? (
+        chipTemperatureGroups.map(({ key, label, prefix, shortLabel }) => temperatures[key].length > 0 && (
+          <div className="system-monitor-chip-group" key={key}>
+            <span aria-hidden="true" title={label}>{shortLabel}</span>
+            <ul className={`system-monitor-chip-cells is-${key}`} aria-label={label}>
+              {temperatures[key].map((temperature, index) => {
+                const rounded = temperature === null ? null : Math.round(temperature)
+                const level = rounded === null ? undefined : chipTemperatureLevels.find(({ min }) => rounded >= min)
+                const id = `${prefix}${index + 1}`
+                const description = rounded === null ? '温度未读取' : `${rounded}°C · ${level?.label}`
+                return (
+                  <li className={`system-monitor-chip-cell is-${level?.key ?? 'unavailable'}`} key={id} title={`${label} ${id} · ${description}`}>
+                    <span className="system-monitor-chip-pixel" aria-hidden="true" />
+                    <span className="system-monitor-chip-accessible">{id} {description}</span>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ))
+      ) : (
+        <span>当前设备暂无可读取的温度测点</span>
+      )}
+    </section>
+  )
+}
 
 function getHardwareIcon(key: SystemMonitorHardwareKey): JSX.Element {
   switch (key) {
@@ -142,7 +191,7 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
     }
 
     try {
-      const nextSnapshot = await window.forgeDesk.getSystemMonitorSnapshot(true)
+      const nextSnapshot = await window.forgeDesk.getSystemMonitorSnapshot(true, true)
 
       if (!mountedRef.current || request !== snapshotRequest.current) {
         return
@@ -467,6 +516,7 @@ export function SystemMonitorPanel({ onBack }: { onBack: () => void }): JSX.Elem
                     {metric.unit === 'percent' ? <Progress percent={Math.round(metric.value)} size="small" status={metric.status === 'critical' ? 'exception' : metric.status === 'warning' ? 'active' : 'normal'} /> : null}
                     <Typography.Text type="secondary">{metric.detail}</Typography.Text>
                   </button>
+                  {metric.key === 'cpu' ? <ChipTemperatureMap temperatures={snapshot.chipTemperatures} /> : null}
                   <div className="system-monitor-hardware-toggle">
                     <Typography.Text type="secondary">加入总览</Typography.Text>
                     <Switch size="small" aria-label={`将${metric.label}加入总览`} checked={addedToOverview} onChange={(checked) => toggleOverviewHardware(metric.key, checked)} />

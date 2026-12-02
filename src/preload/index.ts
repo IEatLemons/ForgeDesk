@@ -381,7 +381,7 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   getMarketDataSnapshot: (period?: '1D' | '1W' | '1M' | '1Y') => ipcRenderer.invoke('market-data:snapshot', period),
   refreshOverviewNews: () => ipcRenderer.invoke('overview:news:refresh'),
   refreshOverviewProjects: () => ipcRenderer.invoke('overview:projects:refresh'),
-  getSystemMonitorSnapshot: (includeDiskDetails?: boolean) => ipcRenderer.invoke('system-monitor:snapshot', includeDiskDetails),
+  getSystemMonitorSnapshot: (includeDiskDetails?: boolean, includeChipTemperatures?: boolean) => ipcRenderer.invoke('system-monitor:snapshot', includeDiskDetails, includeChipTemperatures),
   listCurrentResourceProcesses: () => ipcRenderer.invoke('system-resource:processes:current'),
   listResourceHistory: (range?: { from?: string; to?: string }) => ipcRenderer.invoke('system-resource:history', range),
   importLegacyResourceHistory: (points: Array<{ checkedAt: string; cpuLoadPercent: number; memoryUsagePercent: number; storageUsagePercent: number }>) => ipcRenderer.invoke('system-resource:history:import', points),

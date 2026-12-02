@@ -220,6 +220,30 @@ mode: rule
     assert.equal(normalizeClashControllerUrl(config.externalController), 'http://127.0.0.1:9090')
   })
 
+  it('keeps missing chip-temperature cells in place and tolerates unavailable readings', async () => {
+    const helperPath = '/test/ForgeDeskMenuBarHelper'
+    const temperatures = { efficiency: [44, null, 56.5], performance: [74, 90], gpu: [null, 51] }
+
+    for (const stdout of [JSON.stringify(temperatures), 'null', 'invalid JSON']) {
+      const execFileRunner: ExecFileRunner = (file, args, callback) => {
+        if (file === helperPath) {
+          assert.deepEqual(args, ['--chip-temperatures'])
+          callback(null, stdout, '')
+        } else {
+          callback(new Error('unavailable'), '', '')
+        }
+      }
+
+      const snapshot = await collectSystemMonitorSnapshot(appContext, {
+        currentPlatform: 'darwin',
+        execFileRunner,
+        temperatureHelperPath: helperPath
+      })
+
+      assert.deepEqual(snapshot.chipTemperatures, stdout.startsWith('{') ? temperatures : undefined)
+    }
+  })
+
   it('returns a renderable snapshot when disk collection fails', async () => {
     const execFileRunner: ExecFileRunner = (_file, _args, callback) => {
       callback(new Error('df exploded'), '', 'df failed')
