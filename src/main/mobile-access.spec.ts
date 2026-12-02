@@ -17,7 +17,7 @@ const phoneToken = 'b'.repeat(64)
 
 test('mobile access through the relay enforces pairing, shared writes, conflicts and revocation', async t => {
   const { createMobileRelay } = await import(pathToFileURL(resolve('relay/server.mjs')).href)
-  const relay = createMobileRelay({ secret, heartbeatMs: 50, requestTimeoutMs: 1000 })
+  const relay = createMobileRelay({ secret })
   relay.server.listen(0, '127.0.0.1')
   await once(relay.server, 'listening')
   t.after(() => relay.close())
