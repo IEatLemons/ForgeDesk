@@ -131,6 +131,7 @@ import { CursorMonitorService } from './cursor-monitor'
 import { registerTaskWorkspace } from './task-workspace-ipc'
 import { MobileAccessService } from './mobile-access'
 import { createMobileDataHandler } from './mobile-access-data'
+import { readMobileGitBranches, readMobileGitHistory } from './mobile-git-graph'
 import type { MobileAccessApi } from '../shared/mobile-access'
 import {
   deleteProjectGroup,
@@ -331,6 +332,7 @@ import {
   buildGitVerifyRefArgs,
   describeGitPushOperation,
   isEmptyRepositoryHeadError,
+  parseGitWorkingTreeSummary,
   parsePorcelainStatus,
   type GitAddInput,
   type GitBranchSwitchInput,
@@ -984,8 +986,10 @@ type QuickBuildRestartResult = {
 
 type GitExecutionOptions = {
   env?: NodeJS.ProcessEnv
+  input?: string
   operationId?: string
   preserveOutput?: boolean
+  timeoutMs?: number
 }
 
 type GitExecutionError = Error & {
@@ -1234,8 +1238,6 @@ async function requestWindowDismiss(targetWindow: BrowserWindow | null = getPrim
 
   if (source === 'shortcut' || process.platform === 'darwin') {
     targetWindow.hide()
-    mobileAccessHiddenWindows.add(targetWindow)
-    refreshMobileAccessAvailability()
     return
   }
 
@@ -1271,8 +1273,6 @@ function showOrCreatePrimaryWindow(): void {
   }
 
   window.show()
-  mobileAccessHiddenWindows.delete(window)
-  refreshMobileAccessAvailability()
   window.focus()
 }
 
@@ -3009,7 +3009,7 @@ function createGitFailureMessage(args: string[], error: GitExecutionError, stdou
 function runGitInPathStrict(localPath: string, args: string[], options: GitExecutionOptions = {}): Promise<string> {
   return new Promise((resolveOutput, reject) => {
     const child = execFile('git', ['-C', localPath, ...args], {
-      timeout: 30000,
+      timeout: options.timeoutMs ?? 30_000,
       maxBuffer: 1024 * 1024 * 20,
       env: createGitExecutionEnv(options)
     }, (error, stdout, stderr) => {
@@ -3028,6 +3028,10 @@ function runGitInPathStrict(localPath: string, args: string[], options: GitExecu
       resolveOutput(options.preserveOutput ? stdout : stdout.trim())
     })
     registerGitProcess(options.operationId, child)
+    if (options.input !== undefined) {
+      child.stdin?.on('error', () => { /* Process errors are reported by execFile. */ })
+      child.stdin?.end(options.input)
+    }
   })
 }
 
@@ -3173,29 +3177,6 @@ function createWindow(show = true, projectId?: string): void {
   })
 
   attachWindowCloseGuard(mainWindow)
-  mobileAccessWindows.add(mainWindow)
-  if (!show) mobileAccessHiddenWindows.add(mainWindow)
-  mainWindow.on('show', () => {
-    mobileAccessHiddenWindows.delete(mainWindow)
-    refreshMobileAccessAvailability()
-  })
-  mainWindow.on('hide', () => {
-    mobileAccessHiddenWindows.add(mainWindow)
-    refreshMobileAccessAvailability()
-  })
-  mainWindow.on('focus', () => {
-    if (mainWindow.isVisible()) mobileAccessHiddenWindows.delete(mainWindow)
-    refreshMobileAccessAvailability()
-  })
-  mainWindow.on('blur', () => setImmediate(refreshMobileAccessAvailability))
-  mainWindow.on('minimize', refreshMobileAccessAvailability)
-  mainWindow.on('restore', refreshMobileAccessAvailability)
-  mainWindow.once('closed', () => {
-    mobileAccessWindows.delete(mainWindow)
-    mobileAccessHiddenWindows.delete(mainWindow)
-    refreshMobileAccessAvailability()
-  })
-  refreshMobileAccessAvailability()
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
@@ -8448,30 +8429,41 @@ ipcMain.handle('codex:runtime:status', async (_event, verify = false): Promise<A
 const taskWorkspace = registerTaskWorkspace(getDatabase, () =>
   listProjects().map(({ id, name, archivedAt }) => ({ id, name, archivedAt })))
 
+const mobileGitStatus = new AsyncReadCache<ReturnType<typeof parseGitWorkingTreeSummary>>(2_000)
+function readMobileGit(path: string, args: string[], input?: string): Promise<string> {
+  if (!isAbsolute(path)) return Promise.reject(new Error('仓库路径无效'))
+  return runGitInPathStrict(path, ['--git-dir=.git', '--work-tree=.', ...args], {
+    input, preserveOutput: true, timeoutMs: 3_500, env: { GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }
+  })
+}
 const mobileAccess = new MobileAccessService({
   database: getDatabase,
   status: () => ({ computerName: hostname(), taskWorkspaceReady: taskWorkspace.get().ready() }),
   readData: createMobileDataHandler({
     db: getDatabase, projects: listProjects, tasks: taskWorkspace.get,
+    repositories: listRepositories,
+    readGitBranches: path => readMobileGitBranches(args => readMobileGit(path, args)),
+    readGitHistory: (path, query) => readMobileGitHistory((args, input) => readMobileGit(path, args, input), query),
+    readGitStatus: async path => {
+      if (!isAbsolute(path)) return null
+      return mobileGitStatus.get(path, async () => parseGitWorkingTreeSummary(await runGitInPathStrict(
+        path, ['--git-dir=.git', '--work-tree=.', 'status', '--porcelain=v1', '--branch', '--ahead-behind', '-z'],
+        { preserveOutput: true, timeoutMs: 3_000, env: { GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } }
+      )))
+    },
     updateProject: updateProjectRecord, publishProjects: publishProjectCatalog
   }),
   secretCodec: {
     isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
       && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
     encryptString: value => safeStorage.encryptString(value),
-    decryptString: value => safeStorage.decryptString(value)
+    decryptString: async value => {
+      if (process.platform !== 'darwin') return safeStorage.decryptString(value)
+      if (!await safeStorage.isAsyncEncryptionAvailable()) throw new Error('系统安全存储不可用')
+      return (await safeStorage.decryptStringAsync(value)).result
+    }
   }
 })
-const mobileAccessWindows = new Set<BrowserWindow>()
-const mobileAccessHiddenWindows = new Set<BrowserWindow>()
-let mobileAccessSuspended = false
-
-function refreshMobileAccessAvailability(): void {
-  mobileAccess.setAvailable(!forceQuitRequested && !mobileAccessSuspended &&
-    [...mobileAccessWindows].some(window => !window.isDestroyed() && !mobileAccessHiddenWindows.has(window)
-      && (window.isVisible() || window.isMinimized())))
-}
-
 ipcMain.handle('mobile-access:state', () => mobileAccess.state())
 ipcMain.handle('mobile-access:save', (_event, input: Parameters<MobileAccessApi['saveMobileAccess']>[0]) => mobileAccess.save(input))
 ipcMain.handle('mobile-access:invite', () => mobileAccess.invite())
@@ -9230,6 +9222,10 @@ function startStorageGovernanceScheduler(): void {
 }
 
 app.whenReady().then(async () => {
+  powerMonitor.on('suspend', () => mobileAccess.setAvailable(false))
+  powerMonitor.on('resume', () => mobileAccess.setAvailable(!forceQuitRequested))
+  mobileAccess.setAvailable(!forceQuitRequested)
+
   await syncActiveCodexHome(app.getPath('userData')).catch((error) => console.warn('Failed to sync active Codex account', error))
 
   if (process.platform === 'darwin' && existsSync(appIconPath)) {
@@ -9252,14 +9248,6 @@ app.whenReady().then(async () => {
   }
 
   installApplicationMenu()
-  powerMonitor.on('suspend', () => {
-    mobileAccessSuspended = true
-    refreshMobileAccessAvailability()
-  })
-  powerMonitor.on('resume', () => {
-    mobileAccessSuspended = false
-    refreshMobileAccessAvailability()
-  })
 
   const openedAsHidden = app.isPackaged && app.getLoginItemSettings().wasOpenedAsHidden
   createWindow(!openedAsHidden)

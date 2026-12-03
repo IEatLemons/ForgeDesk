@@ -315,3 +315,17 @@ export function parsePorcelainStatus(output: string): GitStatusFile[] {
 
   return files
 }
+
+export function parseGitWorkingTreeSummary(output: string) {
+  const end = output.indexOf('\0')
+  const header = output.slice(0, end)
+  if (end < 0 || !header.startsWith('## ')) throw new Error('Git branch status is missing')
+  const [local, upstream] = header.slice(3).split('...')
+  const tracking = Boolean(upstream && !upstream.endsWith(' [gone]'))
+  return {
+    branch: local === 'HEAD (no branch)' ? null : local.replace(/^No commits yet on /, ''),
+    changed: parsePorcelainStatus(output.slice(end + 1)).length,
+    ahead: tracking ? Number(/(?:\[|, )ahead (\d+)/.exec(upstream)?.[1] ?? 0) : null,
+    behind: tracking ? Number(/(?:\[|, )behind (\d+)/.exec(upstream)?.[1] ?? 0) : null
+  }
+}

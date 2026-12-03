@@ -3,19 +3,21 @@ import { ActivityIndicator, Alert, AppState, BackHandler, Pressable, RefreshCont
 import { randomUUID } from 'expo-crypto'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import {
-  mobileAccessRoutes as routes, type MobilePage, type MobilePerson, type MobileProject,
+  mobileAccessRoutes as routes, mobileGitPageSize, type MobilePage, type MobilePerson, type MobileProject, type MobileProjectGitStatus,
   type MobileStatus, type MobileTask, type MobileTaskDetail
 } from '../../src/shared/mobile-access'
 import { DeskError, deskChoices, deskPath, deskQuery, deskRequest, type Credential } from './api'
 import { parseDueInput, priorityNames, taskDateLabel, WorkspaceEditor, type Draft, type ProjectChoice } from './editor'
+import { GitHistory, type GitHistoryTarget } from './git-history'
 import { Button, Card, colors, Field, Picker, styles } from './ui'
 
-type Screen = { kind: 'projects' | 'tasks' } | { kind: 'project'; id: string } | { kind: 'task'; id: string; fromProject?: string }
+type Screen = { kind: 'projects' | 'tasks' } | { kind: 'project'; id: string; gitOffset?: number } | { kind: 'task'; id: string; fromProject?: string }
 type TaskFilter = '' | 'open' | 'done' | 'overdue'
 type ViewData = {
   status: MobileStatus
   projects?: MobilePage<Pick<MobileProject, 'id' | 'name' | 'description' | 'owner' | 'archived'>>
   project?: MobileProject
+  projectGit?: MobileProjectGitStatus | null
   tasks?: MobilePage<MobileTask>
   task?: MobileTaskDetail
   choices: ProjectChoice[]
@@ -33,7 +35,18 @@ async function loadView(credential: Credential, screen: Screen, offset: number, 
     return data
   }
   if (screen.kind === 'project') {
-    data.project = await deskRequest(credential, deskPath(routes.projects, screen.id), options)
+    const path = deskPath(routes.projects, screen.id)
+    const [project, projectGit] = await Promise.all([
+      deskRequest<MobileProject>(credential, path, options),
+      deskRequest<MobileProjectGitStatus>(credential, deskQuery(path, { git: 1, offset: screen.gitOffset }), options)
+        .then(result => result.repositories ? result : undefined)
+        .catch(error => {
+          if (error instanceof DeskError && error.status === 401) throw error
+          return null
+        })
+    ])
+    data.project = project
+    data.projectGit = projectGit
   }
   if (!status.taskWorkspaceReady) return data
   const choices = deskChoices<ProjectChoice>(credential, routes.projects, signal)
@@ -129,6 +142,39 @@ function TaskCard({ task, people, open }: { task: MobileTask; people: MobilePers
   </Card>
 }
 
+function ProjectGitCard({ git, offset, goTo, openHistory }: {
+  git: ViewData['projectGit']; offset: number; goTo: (offset: number) => void
+  openHistory: (repositoryId: string, name: string) => void
+}) {
+  const repositories = git?.repositories
+  return <Card>
+    <Text style={styles.heading}>Git 状态</Text>
+    {git === undefined ? <Text style={styles.muted}>请升级桌面端以查看 Git 状态。</Text> : null}
+    {git === null ? <Text style={styles.muted}>暂时无法读取 Git 状态，下拉可重试。</Text> : null}
+    {repositories?.items.length === 0 && offset === 0 ? <Text style={styles.muted}>此项目尚未配置 Git 仓库。</Text> : null}
+    {repositories?.items.map(({ graphId, name, status }, index) => <View key={graphId ?? offset + index} style={styles.field}>
+      <View style={styles.spread}>
+        <Text numberOfLines={2} style={[styles.text, { flex: 1 }]}>{name}</Text>
+        {graphId ? <Button label="查看分支树" onPress={() => openHistory(graphId, name)} /> : null}
+      </View>
+      <Text style={styles.muted}>
+        {status ? [
+          status.branch ?? '分离 HEAD',
+          status.changed ? `${status.changed} 个文件有改动` : '工作区干净',
+          status.ahead === null ? '无可比较的上游分支' : `领先 ${status.ahead} · 落后 ${status.behind}`
+        ].join(' · ') : '仓库暂时无法读取'}
+      </Text>
+    </View>)}
+    {repositories?.items.some(item => !item.graphId) ? <Text style={styles.muted}>请升级桌面端以查看分支树。</Text> : null}
+    {repositories?.items.some(item => item.status?.ahead != null)
+      ? <Text style={styles.muted}>领先和落后数基于电脑本地的远端记录。</Text> : null}
+    {repositories && (offset > 0 || repositories.nextOffset !== null) ? <View style={styles.spread}>
+      <Button label="上一组仓库" disabled={!offset} onPress={() => goTo(Math.max(0, offset - mobileGitPageSize))} />
+      <Button label="下一组仓库" disabled={repositories.nextOffset === null} onPress={() => goTo(repositories.nextOffset ?? offset)} />
+    </View> : null}
+  </Card>
+}
+
 export function Workspace({ credential, onDisconnect }: { credential: Credential; onDisconnect: (reason?: string) => Promise<void> }) {
   const [screen, setScreen] = useState<Screen>({ kind: 'projects' })
   const [offset, setOffset] = useState(0)
@@ -141,6 +187,7 @@ export function Workspace({ credential, onDisconnect }: { credential: Credential
   const [blockedByConflict, setBlockedByConflict] = useState(false)
   const [busy, setBusy] = useState(false)
   const [retry, setRetry] = useState<Operation | null>(null)
+  const [gitHistory, setGitHistory] = useState<GitHistoryTarget | null>(null)
   const saving = useRef(false)
   const desk = useDeskView(credential, screen, offset, query, filter, projectFilter)
   const { data } = desk
@@ -178,9 +225,9 @@ export function Workspace({ credential, onDisconnect }: { credential: Credential
     return () => back.remove()
   }, [goBack, screen.kind])
 
-  async function disconnect(reason?: string) {
+  const disconnect = useCallback(async (reason?: string) => {
     try { await onDisconnect(reason) } catch { setIssue('无法清除手机上的配对信息，请重试。') }
-  }
+  }, [onDisconnect])
 
   async function execute(operation: Operation) {
     if (saving.current || !desk.online) return
@@ -346,6 +393,9 @@ export function Workspace({ credential, onDisconnect }: { credential: Credential
           <Text style={styles.muted}>{project.description || '暂无描述'}</Text>
           <Button label="编辑项目" disabled={!editable} onPress={() => edit({ type: 'project', base: project, patch: {} })} />
         </Card>
+        {screen.kind === 'project' ? <ProjectGitCard git={data?.projectGit} offset={screen.gitOffset ?? 0}
+          goTo={gitOffset => setScreen({ ...screen, gitOffset })}
+          openHistory={(repositoryId, name) => setGitHistory({ projectId: screen.id, repositoryId, name })} /> : null}
         <View style={styles.spread}>
           <Text style={styles.heading}>关联任务</Text>
           <Button label="新建任务" disabled={!editable || !data?.status.taskWorkspaceReady || project.archived}
@@ -393,5 +443,6 @@ export function Workspace({ credential, onDisconnect }: { credential: Credential
     {draft ? <WorkspaceEditor draft={draft} update={setDraft} offline={!desk.online} locked={Boolean(retry)} busy={busy}
       retry={retryOperation} error={issue} projects={choices} people={people} rebase={rebase}
       onSave={saveDraft} onClose={() => { setDraft(null); setIssue(''); setBlockedByConflict(false) }} /> : null}
+    {gitHistory ? <GitHistory target={gitHistory} credential={credential} onClose={() => setGitHistory(null)} onRevoked={disconnect} /> : null}
   </SafeAreaView>
 }

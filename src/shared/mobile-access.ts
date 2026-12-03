@@ -8,6 +8,25 @@ export type MobileProject = {
 }
 
 export type MobileProjectPatch = Partial<Pick<MobileProject, 'name' | 'description' | 'owner'>>
+export type MobileRepositoryGitStatus = {
+  graphId?: string
+  name: string
+  status: { branch: string | null; changed: number; ahead: number | null; behind: number | null } | null
+}
+export type MobileProjectGitStatus = { repositories: MobilePage<MobileRepositoryGitStatus> }
+export const mobileGitPageSize = 12
+export type MobileGitBranch = { ref: string; name: string; kind: 'local' | 'remote'; current: boolean }
+export type MobileGitCommitRef = { name: string; kind: 'local' | 'remote' | 'tag' | 'head' }
+export type MobileGitCommit = {
+  hash: string
+  parentHashes: string[]
+  message: string
+  author: string
+  committedAt: string
+  refs: MobileGitCommitRef[]
+  additionalRefs: number
+}
+export type MobileGitHistory = { commits: MobilePage<MobileGitCommit>; revision: string }
 export type MobilePerson = { id: string; name: string }
 export type MobileTask = {
   id: string

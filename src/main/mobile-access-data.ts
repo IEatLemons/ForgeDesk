@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { Parser } from 'htmlparser2'
 import {
-  mobileAccessRoutes as routes,
-  type MobilePage, type MobileProject, type MobileProjectPatch, type MobileTask, type MobileTaskPatch
+  mobileAccessRoutes as routes, mobileGitPageSize,
+  type MobileGitBranch, type MobileGitHistory, type MobilePage, type MobileProject, type MobileProjectGitStatus, type MobileProjectPatch, type MobileRepositoryGitStatus,
+  type MobileTask, type MobileTaskPatch
 } from '../shared/mobile-access.js'
 import { taskOverdue, type TaskPerson, type WorkspaceTask } from '../shared/task-workspace.js'
 import type { TaskWorkspaceService } from './task-workspace.js'
@@ -34,18 +35,28 @@ export function mobileString(value: unknown, max: number, required = false): str
 }
 
 type ProjectFields = Omit<MobileProject, 'archived' | 'version'> & { archivedAt?: string | null }
+type ProjectRepository = { name: string; localPath: string }
 type MobileDataDependencies = {
   db: () => Database.Database
   projects: () => ProjectFields[]
+  repositories: (projectId: string) => ProjectRepository[]
+  readGitStatus: (path: string) => Promise<MobileRepositoryGitStatus['status']>
+  readGitBranches: (path: string) => Promise<MobileGitBranch[]>
+  readGitHistory: (path: string, input: { ref: string; offset: number; revision: string }) => Promise<MobileGitHistory>
   tasks: () => TaskWorkspaceService
   updateProject: (patch: MobileProjectPatch & { id: string }) => void
   publishProjects: () => void
 }
 
-function page<T>(rows: T[], query: URLSearchParams): MobilePage<T> {
+function readOffset(query: URLSearchParams): number {
   const offset = Number(query.get('offset') ?? 0)
   if (!Number.isSafeInteger(offset) || offset < 0) throw mobileError('invalid_request')
-  const end = offset + 50
+  return offset
+}
+
+function page<T>(rows: T[], query: URLSearchParams, limit = 50): MobilePage<T> {
+  const offset = readOffset(query)
+  const end = offset + limit
   return { items: rows.slice(offset, end), nextOffset: rows.length > end ? end : null }
 }
 
@@ -118,6 +129,38 @@ export function createMobileDataHandler(deps: MobileDataDependencies) {
     return projectView(project)
   }
 
+  async function getProjectGit(id: string, query: URLSearchParams): Promise<MobileProjectGitStatus> {
+    getProject(id)
+    const repositories = page(deps.repositories(id), query, mobileGitPageSize)
+    const items = await Promise.all(repositories.items.map(async ({ name, localPath }) => {
+      const status = await deps.readGitStatus(localPath).catch(() => null)
+      return { graphId: mobileDigest(JSON.stringify([id, localPath])), name,
+        status: status && { branch: status.branch, changed: status.changed, ahead: status.ahead, behind: status.behind } }
+    }))
+    return { repositories: { items, nextOffset: repositories.nextOffset } }
+  }
+
+  async function getRepositoryHistory(id: string, query: URLSearchParams, branchesOnly: boolean): Promise<object> {
+    getProject(id)
+    const graphId = query.get('repo') ?? ''
+    if (!mobileTokenPattern.test(graphId)) throw mobileError('invalid_request')
+    const repository = deps.repositories(id).find(({ localPath }) => mobileDigest(JSON.stringify([id, localPath])) === graphId)
+    if (!repository) throw mobileError('not_found', 404)
+
+    if (branchesOnly) {
+      const search = (query.get('q') ?? '').toLocaleLowerCase()
+      const branches = await deps.readGitBranches(repository.localPath)
+      return { branches: page(branches.filter(branch => branch.name.toLocaleLowerCase().includes(search)), query) }
+    }
+    const offset = readOffset(query)
+    const ref = mobileString(query.get('ref') ?? '', 1024)
+    const revision = query.get('revision') ?? ''
+    if ((ref && !/^refs\/(heads|remotes)\/.+/.test(ref)) || (offset && !mobileTokenPattern.test(revision))) {
+      throw mobileError('invalid_request')
+    }
+    return deps.readGitHistory(repository.localPath, { ref, offset, revision })
+  }
+
   function saveProject(id: string, input: unknown, device: string) {
     const body = mobileInput(input, ['requestId', 'expectedVersion', 'patch'])
     const operationId = commandId(device, body.requestId)
@@ -187,7 +230,7 @@ export function createMobileDataHandler(deps: MobileDataDependencies) {
     }
   }
 
-  return (method: string, url: URL, input: unknown, device: string): object => {
+  return (method: string, url: URL, input: unknown, device: string): object | Promise<object> => {
     const path = url.pathname
     const query = url.searchParams
     const search = (query.get('q') ?? '').trim().toLocaleLowerCase()
@@ -203,7 +246,12 @@ export function createMobileDataHandler(deps: MobileDataDependencies) {
     }
     if (path.startsWith(routes.projects + '/')) {
       const id = decodeURIComponent(path.slice(routes.projects.length + 1))
-      if (method === 'GET') return getProject(id)
+      if (method === 'GET') {
+        const git = query.get('git')
+        if (git === '1') return getProjectGit(id, query)
+        if (git === 'graph' || git === 'branches') return getRepositoryHistory(id, query, git === 'branches')
+        return getProject(id)
+      }
       if (method === 'PATCH') return saveProject(id, input, device)
     }
     if (path !== routes.people && path !== routes.tasks && !path.startsWith(routes.tasks + '/')) throw mobileError('not_found', 404)

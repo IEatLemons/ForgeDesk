@@ -14,7 +14,9 @@ const errors: Record<string, string> = {
   not_found: '这条记录已不存在。',
   invalid_request: '请检查填写的内容。',
   request_reused: '保存请求已变化，请重新提交。',
-  busy: '中转服务器忙，请稍后重试。'
+  busy: '中转服务器忙，请稍后重试。',
+  git_history_changed: '分支或提交历史已变化，请刷新后继续浏览。',
+  git_branch_missing: '这个分支已不存在，请重新选择分支。'
 }
 
 export class DeskError extends Error {

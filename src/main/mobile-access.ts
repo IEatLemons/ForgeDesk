@@ -17,8 +17,8 @@ type Pending = { id: string; name: string; hash: string; expiresAt: number }
 type Dependencies = {
   database: () => Database.Database
   status: () => MobileStatus
-  readData: (method: string, url: URL, input: unknown, deviceId: string) => object
-  secretCodec: { isEncryptionAvailable: () => boolean; encryptString: (value: string) => Buffer; decryptString: (value: Buffer) => string }
+  readData: (method: string, url: URL, input: unknown, deviceId: string) => object | Promise<object>
+  secretCodec: { isEncryptionAvailable: () => boolean; encryptString: (value: string) => Buffer; decryptString: (value: Buffer) => string | Promise<string> }
   now?: () => number
   connect?: (url: string, secret: string) => WebSocket
 }
@@ -27,6 +27,7 @@ export class MobileAccessService {
   private available = false
   private initialized = false
   private socket: WebSocket | null = null
+  private opening: object | null = null
   private retry: ReturnType<typeof setTimeout> | null = null
   private heartbeat: ReturnType<typeof setInterval> | null = null
   private retryDelay = 1000
@@ -110,7 +111,7 @@ export class MobileAccessService {
       if (originChanged) db.prepare('DELETE FROM mobile_access_devices').run()
     })()
     this.disconnect()
-    this.open()
+    void this.open()
     return this.state()
   }
 
@@ -146,7 +147,7 @@ export class MobileAccessService {
   setAvailable(available: boolean) {
     if (this.available === available) return
     this.available = available
-    if (available) this.open()
+    if (available) void this.open()
     else this.disconnect()
   }
 
@@ -156,21 +157,27 @@ export class MobileAccessService {
     this.retry = this.heartbeat = null
     this.retryDelay = 1000
     this.invitation = this.pending = null
+    this.opening = null
     const socket = this.socket
     this.socket = null
     socket?.terminate()
   }
 
-  private open() {
-    if (!this.available || this.socket) return
+  private async open() {
+    if (!this.available || this.socket || this.opening) return
     const settings = this.settings()
     if (!settings.enabled) return
+    const opening = {}
+    this.opening = opening
     let secret: string
     try {
-      secret = this.deps.secretCodec.decryptString(Buffer.from(settings.encryptedSecret, 'base64'))
+      secret = await this.deps.secretCodec.decryptString(Buffer.from(settings.encryptedSecret, 'base64'))
     } catch {
+      if (this.opening === opening) this.opening = null
       return
     }
+    if (this.opening !== opening) return
+    this.opening = null
     const url = new URL(routes.desktop, settings.relayUrl)
     url.protocol = 'wss:'
     const socket = this.deps.connect?.(url.href, secret) ?? new WebSocket(url.href, {
@@ -196,7 +203,10 @@ export class MobileAccessService {
       let request: Request
       try { request = JSON.parse(bytes.toString()) } catch { return }
       if (!request || typeof request.id !== 'string' || typeof request.method !== 'string' || typeof request.path !== 'string') return
-      socket.send(JSON.stringify({ id: request.id, ...this.handle(request) }), error => { if (error) socket.terminate() })
+      void this.handle(request).then(result => {
+        if (socket !== this.socket || socket.readyState !== WebSocket.OPEN) return
+        socket.send(JSON.stringify({ id: request.id, ...result }), error => { if (error) socket.terminate() })
+      }).catch(() => socket.terminate())
     })
     socket.once('close', () => {
       if (socket !== this.socket) return
@@ -206,7 +216,7 @@ export class MobileAccessService {
       if (!this.available) return
       this.retry = setTimeout(() => {
         this.retry = null
-        this.open()
+        void this.open()
       }, this.retryDelay)
       this.retry.unref()
       this.retryDelay = Math.min(this.retryDelay * 2, 15_000)
@@ -231,7 +241,7 @@ export class MobileAccessService {
     return { state: 'pending' }
   }
 
-  handle(request: Request): { status: number; body: object } {
+  async handle(request: Request): Promise<{ status: number; body: object }> {
     try {
       if (!this.available || !this.settings().enabled) throw mobileError('desktop_offline', 503)
       this.expirePairing()
@@ -248,8 +258,12 @@ export class MobileAccessService {
         throw mobileError('pairing_expired', 403)
       }
       if (!device) throw mobileError('unauthorized', 401)
-      const body = method === 'GET' && url.pathname === routes.status ? this.deps.status()
+      const result = method === 'GET' && url.pathname === routes.status ? this.deps.status()
         : this.deps.readData(method, url, request.body, device.id)
+      if (!(result instanceof Promise)) return { status: 200, body: result }
+      const body = await result
+      if (!this.available || !this.settings().enabled) throw mobileError('desktop_offline', 503)
+      if (!this.findDevice(token)) throw mobileError('unauthorized', 401)
       return { status: 200, body }
     } catch (error) {
       if (error instanceof MobileAccessError) {

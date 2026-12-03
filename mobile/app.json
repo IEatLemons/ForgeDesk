@@ -2,7 +2,7 @@
   "expo": {
     "name": "ForgeDesk",
     "slug": "forgedesk-mobile",
-    "version": "1.0.0",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -15,6 +15,7 @@
     },
     "android": {
       "package": "app.forgedesk.mobile",
+      "versionCode": 3,
       "blockedPermissions": [
         "android.permission.RECORD_AUDIO"
       ]

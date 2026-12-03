@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { resolve } from 'node:path'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
@@ -9,7 +12,10 @@ import Database from 'better-sqlite3'
 import WebSocket from 'ws'
 import { MobileAccessService } from './mobile-access.js'
 import { createMobileDataHandler, mobileDigest } from './mobile-access-data.js'
+import { parseGitWorkingTreeSummary } from './git-workspace.js'
+import { readMobileGitBranches, readMobileGitHistory } from './mobile-git-graph.js'
 import { TaskWorkspaceService } from './task-workspace.js'
+import { mobileGitPageSize } from '../shared/mobile-access.js'
 import type { MobileProject, MobileTaskDetail } from '../shared/mobile-access.js'
 
 const secret = 'a'.repeat(64)
@@ -25,6 +31,23 @@ test('mobile access through the relay enforces pairing, shared writes, conflicts
   const socketUrl = endpoint.replace('http:', 'ws:') + '/v1/desktop'
   const db = new Database(':memory:')
   t.after(() => db.close())
+  const repositoryPath = await mkdtemp(join(tmpdir(), 'forgedesk-mobile-history-'))
+  t.after(() => rm(repositoryPath, { recursive: true, force: true }))
+  const git = (args: string[], input?: string) => execFileSync('git', ['-C', repositoryPath, ...args], {
+    encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, LC_ALL: 'C', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' }
+  })
+  git(['init', '--quiet', '--initial-branch=main'])
+  function commit(ref: string, message: string, mark: number, parents = '') {
+    return `commit refs/heads/${ref}\nmark :${mark}\ncommitter Fixture <test@example.invalid> ${1_700_000_000 + mark} +0000\ndata ${Buffer.byteLength(message)}\n${message}\n${parents}\n`
+  }
+  git(['fast-import', '--quiet'], [
+    ...Array.from({ length: 52 }, (_, index) => commit('main', '提交 ' + index, index + 1)),
+    commit('feature/工作', 'Branch tip', 53, 'from :20\n'),
+    commit('main', 'Merge work', 54, 'from :52\nmerge :53\n'),
+    'reset refs/remotes/origin/preview\nfrom :53\n'
+  ].join(''))
+  const readGit = async (args: string[], input?: string) => git(args, input)
   db.exec(`
     CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, description TEXT, owner TEXT, workspacePath TEXT);
     INSERT INTO projects VALUES ('p', 'Desktop project', 'Original', 'Owner', '/secret/local/path');
@@ -32,12 +55,29 @@ test('mobile access through the relay enforces pairing, shared writes, conflicts
   const projects = () => db.prepare('SELECT * FROM projects').all() as (Omit<MobileProject, 'version' | 'archived'> & { workspacePath: string })[]
   const tasks = new TaskWorkspaceService(db, undefined, undefined, projects)
   let published = 0
+  let gitReads = 0
   let now = Date.now()
+  let desktopSocket: WebSocket | undefined
   const desktop = new MobileAccessService({
     database: () => db,
     status: () => ({ computerName: 'Test desktop', taskWorkspaceReady: tasks.ready() }),
     readData: createMobileDataHandler({
       db: () => db, projects, tasks: () => tasks,
+      repositories: () => Array.from({ length: mobileGitPageSize + 1 }, (_, index) => ({
+        name: 'Repo ' + index, localPath: '/secret/local/path/' + index
+      })),
+      readGitStatus: async path => {
+        gitReads++
+        if (!path.endsWith('/0')) throw new Error('Cannot read ' + path)
+        return {
+          ...parseGitWorkingTreeSummary(
+            '## topic...origin/topic [ahead 2, behind 1]\0R  new\nname\0old\0?? private.txt\0'
+          ),
+          privatePath: path
+        }
+      },
+      readGitBranches: () => readMobileGitBranches(readGit),
+      readGitHistory: (_path, query) => readMobileGitHistory(readGit, query),
       updateProject: ({ id, name, description, owner }) => {
         db.prepare('UPDATE projects SET name = COALESCE(?, name), description = COALESCE(?, description), owner = COALESCE(?, owner) WHERE id = ?')
           .run(name ?? null, description ?? null, owner ?? null, id)
@@ -46,7 +86,10 @@ test('mobile access through the relay enforces pairing, shared writes, conflicts
     }),
     now: () => now,
     secretCodec: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from('encrypted:' + value), decryptString: value => value.toString().slice(10) },
-    connect: (_url, key) => new WebSocket(socketUrl, { headers: { Authorization: 'Bearer ' + key } })
+    connect: (_url, key) => {
+      desktopSocket = new WebSocket(socketUrl, { headers: { Authorization: 'Bearer ' + key } })
+      return desktopSocket
+    }
   })
   t.after(() => desktop.setAvailable(false))
 
@@ -61,11 +104,11 @@ test('mobile access through the relay enforces pairing, shared writes, conflicts
   }
 
   async function waitForConnection() {
-    for (let i = 0; i < 40 && desktop.state().connection !== 'online'; i++) await sleep(25)
+    for (let i = 0; i < 120 && desktop.state().connection !== 'online'; i++) await sleep(25)
     assert.equal(desktop.state().connection, 'online')
   }
 
-  await t.test('window availability gates the relay and the desktop secret is required', async () => {
+  await t.test('app availability gates the relay and the desktop secret is required', async () => {
     assert.equal((await call('/status')).status, 503)
     assert.equal(desktop.state().connection, 'disabled')
     assert.throws(() => desktop.save({ enabled: true, relayUrl: 'http://example.test', secret }))
@@ -78,6 +121,8 @@ test('mobile access through the relay enforces pairing, shared writes, conflicts
     desktop.setAvailable(true)
     await waitForConnection()
     assert.equal((await call('/projects')).status, 401)
+    assert.equal((await call('/projects/p?git=1')).status, 401)
+    assert.equal(gitReads, 0)
     assert.equal((await call('/terminal', { method: 'POST', body: { command: 'denied' } })).status, 404)
   })
 
@@ -101,6 +146,58 @@ test('mobile access through the relay enforces pairing, shared writes, conflicts
     assert.equal((await call('/tasks')).body.code, 'tasks_not_ready')
     assert.equal(tasks.ready(), false)
     tasks.initialize('/fixture/backup')
+  })
+
+  await t.test('Git status is paired, paginated, read-only, and omits paths and filenames', async () => {
+    assert.equal((await call('/projects/missing?git=1')).status, 404)
+    assert.equal((await call('/projects/p?git=1&offset=-1')).status, 400)
+    assert.equal(gitReads, 0)
+    const first = await call('/projects/p?git=1')
+    assert.equal(first.status, 200)
+    assert.equal(first.body.repositories.items.length, mobileGitPageSize)
+    const firstRepository = first.body.repositories.items[0]
+    assert.match(firstRepository.graphId, /^[a-f\d]{64}$/)
+    assert.deepEqual(firstRepository.status, { branch: 'topic', changed: 2, ahead: 2, behind: 1 })
+    assert.equal(first.body.repositories.items[1].status, null)
+    assert.equal(first.body.repositories.nextOffset, mobileGitPageSize)
+    assert.doesNotMatch(JSON.stringify(first.body), /\/secret\/|private\.txt/)
+    const next = await call('/projects/p?git=1&offset=' + first.body.repositories.nextOffset)
+    assert.equal(next.body.repositories.nextOffset, null)
+    assert.deepEqual(next.body.repositories.items.map(({ name, status }: { name: string; status: null }) => ({ name, status })),
+      [{ name: 'Repo 12', status: null }])
+    assert.equal((await call('/projects/p?git=1', { method: 'PATCH', body: { git: true } })).status, 400)
+    assert.equal(gitReads, mobileGitPageSize + 1)
+  })
+
+  await t.test('Git graph preserves merge parents and labels, supports branches and pages, and rejects stale revisions', async () => {
+    const repositoryId = mobileDigest(JSON.stringify(['p', '/secret/local/path/0']))
+    const graph = '/projects/p?git=graph&repo=' + repositoryId
+    assert.equal((await call(graph, { token: 'c'.repeat(64) })).status, 401)
+    assert.equal((await call('/projects/p?git=graph&repo=' + 'c'.repeat(64))).status, 404)
+    assert.equal((await call(graph + '&ref=--all')).status, 400)
+    const branches = await call('/projects/p?git=branches&repo=' + repositoryId)
+    assert.deepEqual(branches.body.branches.items, [
+      { ref: 'refs/heads/feature/工作', name: 'feature/工作', kind: 'local', current: false },
+      { ref: 'refs/heads/main', name: 'main', kind: 'local', current: true },
+      { ref: 'refs/remotes/origin/preview', name: 'origin/preview', kind: 'remote', current: false }
+    ])
+    const first = await call(graph)
+    assert.equal(first.status, 200)
+    assert.equal(first.body.commits.items.length, 50)
+    const merge = first.body.commits.items[0]
+    assert.equal(merge.message, 'Merge work')
+    assert.equal(merge.parentHashes.length, 2)
+    assert.deepEqual(merge.refs, [{ name: 'HEAD', kind: 'head' }, { name: 'main', kind: 'local' }])
+    const next = graph + '&offset=50&revision=' + first.body.revision
+    const older = await call(next)
+    assert.equal(older.body.commits.items.length, 4)
+    assert.equal(older.body.commits.nextOffset, null)
+    const remote = await call(graph + '&ref=refs/remotes/origin/preview')
+    assert.equal(remote.body.commits.items[0].hash, merge.parentHashes[1])
+    assert.equal(remote.body.commits.items[0].message, 'Branch tip')
+    assert.doesNotMatch(JSON.stringify(first.body), /test@example\.invalid|\/secret\//)
+    git(['update-ref', 'refs/heads/another', 'HEAD'])
+    assert.equal((await call(next)).body.code, 'git_history_changed')
   })
 
   await t.test('project patches reject hidden fields and are versioned and idempotent', async () => {
@@ -163,7 +260,17 @@ test('mobile access through the relay enforces pairing, shared writes, conflicts
     assert.equal((await call('/tasks?status=done')).body.items.length, 1)
   })
 
-  await t.test('closing and reopening the window preserves pairing, revocation blocks subsequent operations', async () => {
+  await t.test('a dropped transport reconnects without re-pairing or changing app availability', async () => {
+    assert.ok(desktopSocket)
+    const closed = once(desktopSocket, 'close')
+    desktopSocket.terminate()
+    await closed
+    assert.equal(desktop.state().connection, 'disconnected')
+    await waitForConnection()
+    assert.equal((await call('/status')).status, 200)
+  })
+
+  await t.test('suspend and resume preserve pairing, revocation blocks subsequent operations', async () => {
     desktop.setAvailable(false)
     for (let i = 0; i < 30 && (await call('/status')).status !== 503; i++) await sleep(10)
     assert.equal((await call('/status')).status, 503)

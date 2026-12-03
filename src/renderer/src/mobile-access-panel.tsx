@@ -4,7 +4,7 @@ import type { MobileAccessState } from '../../shared/mobile-access'
 
 const connectionLabels: Record<MobileAccessState['connection'], string> = {
   disabled: '未启用',
-  waiting: '等待桌面窗口',
+  waiting: '等待电脑可用',
   connecting: '正在连接',
   online: '中转已连接',
   disconnected: '连接中断，正在重试'
@@ -53,7 +53,7 @@ export function MobileAccessPanel() {
 
   return <Space direction="vertical" size="middle" style={{ width: '100%' }}>
     <Typography.Title level={3}>手机访问</Typography.Title>
-    <Typography.Text type="secondary">使用手机 App 查看和编辑这台电脑上的项目和任务。保持 ForgeDesk 窗口打开即可访问。</Typography.Text>
+    <Typography.Text type="secondary">ForgeDesk 在后台运行时也能通过手机访问。电脑唤醒后会自动重连。</Typography.Text>
     {error && <Alert type="error" showIcon message={error} />}
     {!state ? !error && <Spin /> : <>
       <Card title="中转服务器" extra={<Tag color={state.connection === 'online' ? 'green' : undefined}>{connectionLabels[state.connection]}</Tag>}>
