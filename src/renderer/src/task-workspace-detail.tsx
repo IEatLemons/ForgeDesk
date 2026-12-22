@@ -4,6 +4,7 @@ import { CheckOutlined, CopyOutlined, DeleteOutlined, ExpandOutlined, MoreOutlin
 import type { TaskEvent, TaskWorkspaceSnapshot, WorkspaceTask } from '../../shared/task-workspace'
 import { defaultTaskGroupTitle, taskOverdue } from '../../shared/task-workspace'
 import { sendTaskCommand } from './use-task-workspace'
+import { TaskCreateDialog, type TaskCreateValues } from './task-create-dialog'
 import { TaskAttachmentImage, TaskDateControl, TaskFieldEditor, TaskPersonBadge, TaskRichText, priorityLabels, taskSave } from './task-workspace-controls'
 
 export async function toggleWorkspaceTask(task: WorkspaceTask, snapshot: TaskWorkspaceSnapshot) {
@@ -51,10 +52,10 @@ export function TaskWorkspaceHistory({ entityId, listId, revision, snapshot }: {
 
 export function TaskWorkspaceDetail({ task, snapshot, onClose, onSelect, onOpenProject }: { task: WorkspaceTask | null; snapshot: TaskWorkspaceSnapshot; onClose: () => void; onSelect: (id: string) => void; onOpenProject?: (projectId: string) => void }) {
   const [full, setFull] = useState(false), [tab, setTab] = useState('detail'), [relation, setRelation] = useState<'parent' | 'before' | 'after' | null>(null)
-  const [relatedId, setRelatedId] = useState<string>(), [childTitle, setChildTitle] = useState('')
+  const [relatedId, setRelatedId] = useState<string>(), [creatingChild, setCreatingChild] = useState(false)
   const [projectEdit, setProjectEdit] = useState<{ task: WorkspaceTask; projectIds: string[] } | null>(null)
   const [savingProjects, setSavingProjects] = useState(false)
-  useEffect(() => { setTab('detail'); setChildTitle(''); setRelation(null); setProjectEdit(null) }, [task?.id])
+  useEffect(() => { setTab('detail'); setCreatingChild(false); setRelation(null); setProjectEdit(null) }, [task?.id])
   async function saveProjects() {
     if (!projectEdit || savingProjects) return
     setSavingProjects(true)
@@ -73,11 +74,14 @@ export function TaskWorkspaceDetail({ task, snapshot, onClose, onSelect, onOpenP
     }
     setRelation(null)
   }
-  async function createChild() {
-    if (!task || !childTitle.trim()) return
-    const id = await sendTaskCommand({ type: 'save-task', input: { title: childTitle, parentId: task.id, links: task.links, projectIds: task.projectIds, ownerId: task.ownerId } })
-    if (id) setChildTitle('')
+  function createChild(values: TaskCreateValues) {
+    if (!task) return Promise.resolve(null)
+    const lists = new Set(snapshot.lists.filter(list => !list.archived).map(list => list.id))
+    return sendTaskCommand({ type: 'save-task', input: {
+      ...values, parentId: task.id, links: task.links.filter(link => lists.has(link.listId)), ownerId: task.ownerId
+    } })
   }
+  const children = task ? snapshot.tasks.filter(item => item.parentId === task.id) : []
   const groups = snapshot.groups.filter(group => group.scope === 'personal')
   return <><Drawer className="tw-detail" width={full ? 'min(1100px, 95vw)' : 640} open={!!task} onClose={onClose} title={task ? <Space><Button type={task.done ? 'primary' : 'default'} className="tw-complete-button" icon={<CheckOutlined />} onClick={() => void toggleWorkspaceTask(task, snapshot)}>{task.done ? '已完成 · 重新打开' : '完成任务'}</Button>{task.milestone ? <Tag color="red">◆ 里程碑</Tag> : null}</Space> : ''} extra={task ? <Space size={2}><Tooltip title={task.starred ? '取消关注' : '关注任务'}><Button type="text" aria-label="关注任务" icon={task.starred ? <StarFilled style={{ color: '#245bff' }} /> : <StarOutlined />} onClick={() => void taskSave(task, { starred: !task.starred })} /></Tooltip><Button type="text" aria-label="复制任务" icon={<CopyOutlined />} onClick={() => void sendTaskCommand({ type: 'copy-task', id: task.id, expectedVersion: task.rowVersion }).then(id => { if (id) onSelect(id) })} /><Button type="text" aria-label="展开任务详情" icon={<ExpandOutlined />} onClick={() => setFull(value => !value)} /><Dropdown trigger={['click']} menu={{ items: [{ key: 'parent', label: '设置父任务' }, { key: 'milestone', label: task.milestone ? '取消里程碑标记' : '设为里程碑' }, { key: 'before', label: '添加前置任务' }, { key: 'after', label: '添加后置任务' }, { type: 'divider' }, { key: 'history', label: '查看历史记录' }, { key: 'delete', label: '删除', danger: true }], onClick: ({ key }) => {
       if (key === 'milestone') void taskSave(task, { milestone: !task.milestone })
@@ -110,12 +114,22 @@ export function TaskWorkspaceDetail({ task, snapshot, onClose, onSelect, onOpenP
       <div className="tw-detail-line"><span className="tw-label">优先级</span><Select value={task.priority} aria-label="任务优先级" options={Object.entries(priorityLabels).map(([value, label]) => ({ value, label }))} onChange={priority => void taskSave(task, { priority })} style={{ width: 120 }} /></div>
       {snapshot.fields.filter(field => task.links.some(link => snapshot.lists.find(list => list.id === link.listId)?.fieldIds.includes(field.id)) || task.values[field.id] != null).map(field => <div className="tw-detail-line" key={field.id}><span className="tw-label">{field.title}</span><TaskFieldEditor field={field} value={task.values[field.id] ?? null} snapshot={snapshot} onChange={value => void taskSave(task, { values: { ...task.values, [field.id]: value } })} /></div>)}
       <TaskRichText value={task.description} onChange={description => void taskSave(task, { description })} />
-      <div className="tw-subtasks"><h4>子任务 <span className="tw-muted">{snapshot.tasks.filter(item => item.parentId === task.id && item.done).length} / {snapshot.tasks.filter(item => item.parentId === task.id).length}</span></h4>{snapshot.tasks.filter(item => item.parentId === task.id).map(child => <div className="tw-detail-line" key={child.id}><Checkbox checked={child.done} onChange={() => void toggleWorkspaceTask(child, snapshot)} /><button className={`tw-plain ${child.done ? 'is-done' : ''}`} onClick={() => onSelect(child.id)}>{child.title}</button><Button type="text" size="small" onClick={() => void taskSave(child, { parentId: null })}>解除父子关系</Button></div>)}<Input prefix={<PlusOutlined />} placeholder="添加子任务，回车确认" value={childTitle} onChange={event => setChildTitle(event.target.value)} onPressEnter={() => void createChild()} /></div>
+      <div className="tw-subtasks">
+        <h4>子任务 <span className="tw-muted">{children.filter(child => child.done).length} / {children.length}</span></h4>
+        {children.map(child => <div className="tw-detail-line" key={child.id}>
+          <Checkbox aria-label={`${child.done ? '重开' : '完成'}${child.title}`} checked={child.done} onChange={() => void toggleWorkspaceTask(child, snapshot)} />
+          <button className={`tw-plain ${child.done ? 'is-done' : ''}`} onClick={() => onSelect(child.id)}>{child.title}</button>
+          <Button type="text" size="small" onClick={() => void taskSave(child, { parentId: null })}>解除父子关系</Button>
+        </div>)}
+        <Button icon={<PlusOutlined />} onClick={() => setCreatingChild(true)}>添加子任务</Button>
+      </div>
       {(['before', 'after'] as const).map(kind => { const linked = kind === 'before' ? snapshot.tasks.filter(item => task.dependencyIds.includes(item.id)) : snapshot.tasks.filter(item => item.dependencyIds.includes(task.id)); return <div key={kind}><h4>{kind === 'before' ? '前置任务' : '后置任务'}</h4>{linked.map(item => <div className="tw-detail-line" key={item.id}><span>{item.done ? '✓' : '○'}</span><button className="tw-plain" onClick={() => onSelect(item.id)}>{item.title}</button><Button type="text" size="small" onClick={() => void (kind === 'before' ? taskSave(task, { dependencyIds: task.dependencyIds.filter(id => id !== item.id) }) : taskSave(item, { dependencyIds: item.dependencyIds.filter(id => id !== task.id) }))}>解除</Button></div>)}<Button type="text" onClick={() => { setRelatedId(undefined); setRelation(kind) }}>＋ 添加{kind === 'before' ? '前置' : '后置'}任务</Button></div> })}
       <div className="tw-attachments"><h4>附件</h4>{snapshot.attachments.filter(file => file.taskId === task.id).map(file => <div className="tw-detail-line" key={file.id}>{file.mime.startsWith('image/') ? <TaskAttachmentImage id={file.id} alt={file.name} /> : <PaperClipOutlined />}<button className="tw-plain" onClick={() => void window.forgeDesk.openTaskAttachment(file.id).catch(error => message.error(String(error)))}>{file.name}</button><small className="tw-muted">{(file.size / 1024).toFixed(1)} KB</small><Button aria-label={`删除附件${file.name}`} type="text" icon={<DeleteOutlined />} onClick={() => void sendTaskCommand({ type: 'delete', kind: 'attachment', id: file.id, expectedVersion: file.rowVersion })} /></div>)}<Button type="text" icon={<PaperClipOutlined />} onClick={() => void window.forgeDesk.addTaskAttachments(task.id).catch(error => message.error(String(error)))}>添加附件</Button></div>
       <div className="tw-detail-meta">创建人：{snapshot.people.find(person => person.id === task.creatorId)?.name} · {new Date(task.createdAt).toLocaleString('zh-CN')}<br />任务 ID：{task.id}</div>
     </div>}</> : null}
   </Drawer>
+  {task && creatingChild ? <TaskCreateDialog dialogTitle="添加子任务" projects={snapshot.projects}
+    initialProjectIds={task.projectIds} predecessors={children} onClose={() => setCreatingChild(false)} onCreate={createChild} /> : null}
   <Modal centered zIndex={1200} title="关联项目" open={!!projectEdit} onCancel={() => setProjectEdit(null)}
     onOk={() => void saveProjects()} confirmLoading={savingProjects} okText="保存">
     <Select mode="multiple" placement="topLeft" listHeight={176} aria-label="选择关联项目" placeholder="搜索或选择项目"
