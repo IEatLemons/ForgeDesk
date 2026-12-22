@@ -34,14 +34,15 @@ import { useEffect, useMemo, useState } from 'react'
 import type { CodexUncommittedAlert } from './data'
 import { CockpitImportDialog } from './cockpit-import-dialog'
 import { CodexApiSettingsCard } from './codex-api-settings-card'
-import { CodexSessionManagerPanel } from './codex-session-manager-panel'
+import { CodexWorkspacePanel } from './codex-workspace-panel'
+import { CursorWorkspacePanel } from './cursor-workspace-panel'
 import { getErrorMessage } from './error-messages'
 
 export type CodexWorkspaceTarget = {
   id: number
   focusAlert?: CodexUncommittedAlert | null
   focusSessionId?: string
-  tab?: 'accounts' | 'projects'
+  tab?: 'accounts' | 'projects' | 'cursor'
 }
 
 type AiToolsPanelProps = {
@@ -51,6 +52,8 @@ type AiToolsPanelProps = {
   projectId: string | null
   projectPath: string
   onOpenTerminal?: () => void
+  onOpenDirectoryTerminal?: (cwd: string) => void
+  onOpenForgeProject?: (id: string) => void
   codexWorkspaceTarget?: CodexWorkspaceTarget | null
   onCodexWorkspaceTargetHandled?: () => void
 }
@@ -157,7 +160,7 @@ function AccountUsageSummary({ quota, compact = false }: { quota: QuotaSnapshot 
   )
 }
 
-export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWorkspaceTarget, onCodexWorkspaceTargetHandled, view, embedded, onAiSettingsChanged }: AiToolsPanelProps): JSX.Element {
+export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWorkspaceTarget, onCodexWorkspaceTargetHandled, view, embedded, onAiSettingsChanged, onOpenDirectoryTerminal, onOpenForgeProject }: AiToolsPanelProps): JSX.Element {
   const [provider, setProvider] = useState<AiProviderRuntimeSnapshot | null>(null)
   const [accounts, setAccounts] = useState<CodexAccountRegistryView | null>(null)
   const [apiService, setApiService] = useState<CodexApiServiceView | null>(null)
@@ -176,7 +179,7 @@ export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWork
   const [importName, setImportName] = useState('')
   const [importPath, setImportPath] = useState('')
   const [codexDetailsOpen, setCodexDetailsOpen] = useState(false)
-  const [codexTab, setCodexTab] = useState<'accounts' | 'projects'>('projects')
+  const [codexTab, setCodexTab] = useState<'accounts' | 'projects' | 'cursor'>('projects')
   const [activeCodexTarget, setActiveCodexTarget] = useState<CodexWorkspaceTarget | null>(null)
 
   const activeAccount = useMemo(
@@ -260,14 +263,15 @@ export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWork
     onCodexWorkspaceTargetHandled?.()
   }, [codexWorkspaceTarget, onCodexWorkspaceTargetHandled])
 
-  function openCodexWorkspace(tab: 'accounts' | 'projects' = 'projects'): void {
+  function openCodexWorkspace(tab: 'accounts' | 'projects' | 'cursor' = 'projects'): void {
     setCodexDetailsOpen(true)
     setCodexTab(tab)
   }
 
   function renderCodexTabs(): JSX.Element {
     return <Space.Compact>
-      <Button type={codexTab === 'projects' ? 'primary' : 'default'} onClick={() => setCodexTab('projects')}>项目与会话</Button>
+      <Button type={codexTab === 'projects' ? 'primary' : 'default'} onClick={() => setCodexTab('projects')}>Codex 项目</Button>
+      <Button type={codexTab === 'cursor' ? 'primary' : 'default'} onClick={() => setCodexTab('cursor')}>Cursor 工作目录</Button>
       <Button type={codexTab === 'accounts' ? 'primary' : 'default'} onClick={() => setCodexTab('accounts')}>账户与设置</Button>
     </Space.Compact>
   }
@@ -479,26 +483,24 @@ export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWork
     )
   }
 
-  if (codexTab === 'projects' && !view) {
+  if (codexTab !== 'accounts' && !view) {
     return (
       <section className="workspace-section ai-tools-shell ai-codex-workspace-shell">
         <div className="workspace-section-header">
           <div>
             <Button type="link" icon={<ArrowLeftOutlined />} onClick={() => setCodexDetailsOpen(false)}>返回 AI 工具</Button>
-            <Typography.Title level={2}>Codex</Typography.Title>
-            <Typography.Paragraph type="secondary">从项目集合进入具体项目，集中管理活动与已归档会话。</Typography.Paragraph>
+            <Typography.Title level={2}>{codexTab === 'cursor' ? 'Cursor' : 'Codex'}</Typography.Title>
             <div className="ai-codex-tabs">{renderCodexTabs()}</div>
           </div>
           <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refreshAll(true)}>刷新状态</Button>
         </div>
-        <CodexSessionManagerPanel
-          embedded
-          focusAlert={activeCodexTarget?.focusAlert ?? null}
-          focusSessionId={activeCodexTarget?.focusSessionId || ''}
-          onBack={() => setCodexDetailsOpen(false)}
-          onFocusSessionHandled={() => setActiveCodexTarget(null)}
-          usesCustomTitleBar={false}
-        />
+        {codexTab === 'cursor'
+          ? <CursorWorkspacePanel view="directories" focusAlert={activeCodexTarget?.focusAlert?.providerId === 'cursor' ? activeCodexTarget.focusAlert : undefined}
+              focusRequestId={activeCodexTarget?.id} onOpenDirectoryTerminal={onOpenDirectoryTerminal} onOpenForgeProject={onOpenForgeProject} />
+          : <CodexWorkspacePanel focusAlert={activeCodexTarget?.focusAlert?.providerId === 'cursor' ? undefined : activeCodexTarget?.focusAlert}
+              focusSessionId={activeCodexTarget?.focusSessionId} focusRequestId={activeCodexTarget?.id}
+              onOpenDirectoryTerminal={onOpenDirectoryTerminal} onOpenForgeProject={onOpenForgeProject} />}
+
       </section>
     )
   }
