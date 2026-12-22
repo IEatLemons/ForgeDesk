@@ -553,6 +553,7 @@ export type GitCommandResult = {
 }
 
 export type TerminalCreateInput = {
+  remoteHostId?: string
   cwd?: string
   title?: string
   reuseKey?: string
@@ -566,6 +567,8 @@ export type TerminalCreateInput = {
 }
 
 export type TerminalSession = {
+  monitorView?: import('../../shared/terminal-host-monitor').TerminalMonitorView
+  remoteHostId?: string
   id: string
   title: string
   cwd: string

@@ -1,0 +1,23 @@
+body:has(.detached-terminal) {
+  min-width: 0;
+}
+
+.detached-terminal {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--terminal-panel-bg);
+}
+
+.detached-terminal > .terminal-workspace {
+  flex: 1;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+}
+
+.detached-terminal .terminal-workspace-body {
+  height: auto;
+  min-height: 0;
+}

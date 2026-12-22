@@ -477,6 +477,8 @@ import {
   type ProjectDeploymentTaskSnapshot
 } from './project-deployment'
 import { registerTerminalIpc } from './terminal-ipc'
+import { TerminalWindows } from './terminal-window'
+import { TerminalHostMonitor } from './terminal-host-monitor'
 import { TerminalService, type TerminalDataEvent, type TerminalExitEvent, type TerminalSession } from './terminal-service'
 import { createEmptyRemoteAlignment, parseRemoteAlignment, summarizeRemoteAlignment, type GitRemote, type RemoteAlignmentSummary } from './remote-alignment'
 import {
@@ -1005,7 +1007,13 @@ const isDev = Boolean(process.env.ELECTRON_RENDERER_URL)
 const sshDirectory = join(homedir(), '.ssh')
 const appIconPath = isDev ? join(__dirname, '../../resources/forgedesk.png') : join(process.resourcesPath, 'forgedesk.png')
 let database: Database.Database | null = null
+const hostMonitor = new TerminalHostMonitor()
 const terminalService = new TerminalService({
+  prepareHost: (id) => {
+    const host = listTerminalRemoteHostRecords(getDatabase()).find((entry) => entry.id === id)
+    if (!host) throw new Error('远程主机不存在')
+    return hostMonitor.prepare(host)
+  },
   onData: (event) => sendTerminalEvent('terminal:data', event),
   onExit: (event) => sendTerminalEvent('terminal:exit', event),
   ptyFactory: createNodePtyFactory()
@@ -1259,7 +1267,12 @@ async function requestWindowDismiss(targetWindow: BrowserWindow | null = getPrim
     return
   }
 
-  if (source === 'system' && process.platform !== 'darwin' && BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed()).length <= 1) {
+  if (terminalWindows.isChild(targetWindow)) {
+    targetWindow.close()
+    return
+  }
+
+  if (source === 'system' && process.platform !== 'darwin' && BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed() && !terminalWindows.isChild(window)).length <= 1) {
     await requestAppQuit(targetWindow)
     return
   }
@@ -1295,7 +1308,7 @@ function attachWindowCloseGuard(window: BrowserWindow): void {
 }
 
 function showOrCreatePrimaryWindow(): void {
-  const window = getPrimaryWindow()
+  const window = BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && !terminalWindows.isChild(win))
 
   if (!window) {
     createWindow()
@@ -1941,7 +1954,7 @@ function sendTerminalEvent(channel: 'terminal:data', event: TerminalDataEvent): 
 function sendTerminalEvent(channel: 'terminal:exit', event: TerminalExitEvent): void
 function sendTerminalEvent(channel: 'terminal:data' | 'terminal:exit', event: TerminalDataEvent | TerminalExitEvent): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send(channel, event)
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, event)
   }
 }
 
@@ -3186,6 +3199,30 @@ async function findAvailableSshKeyPath(): Promise<string> {
     index += 1
   }
 }
+
+const terminalWindows = new TerminalWindows(
+  () => {
+    const window = new BrowserWindow({
+      show: false,
+      title: 'ForgeDesk · 终端',
+      width: 1080, height: 710, minWidth: 540, minHeight: 340,
+      backgroundColor: '#101924', icon: appIconPath,
+      webPreferences: { preload: join(__dirname, '../preload/index.mjs'), contextIsolation: true, nodeIntegration: false, sandbox: false }
+    })
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.webContents.on('will-navigate', (event) => event.preventDefault())
+    return window
+  },
+  (window, query) => {
+    if (isDev && process.env.ELECTRON_RENDERER_URL) {
+      const url = new URL(process.env.ELECTRON_RENDERER_URL)
+      for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value)
+      return window.loadURL(url.toString())
+    }
+    return window.loadFile(join(__dirname, '../renderer/index.html'), { query })
+  }
+)
+terminalWindows.register(ipcMain)
 
 function createWindow(show = true, projectId?: string): void {
   const mainWindow = new BrowserWindow({
@@ -9235,6 +9272,8 @@ ipcMain.handle('terminal:remote-host:ssh-command', async (_event, hostId: string
 })
 
 registerTerminalIpc(ipcMain, terminalService)
+ipcMain.on('terminal:monitor-view', (_event, id, view) => terminalService.setMonitorView(id, view))
+ipcMain.handle('terminal:sample-host', (_event, sessionId: string) => terminalService.sampleHost(sessionId))
 registerDockerIpc(ipcMain, createDockerIpcService(() => getDatabase(), () => BrowserWindow.getAllWindows()))
 
 ipcMain.handle('external:open-git-download', async (): Promise<void> => {

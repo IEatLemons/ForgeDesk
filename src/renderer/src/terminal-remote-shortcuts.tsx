@@ -220,10 +220,9 @@ export function TerminalRemoteShortcuts({ onOpenTerminalRequest }: TerminalRemot
     setWorkingHostId(host.id)
 
     try {
-      const command = await window.forgeDesk.getTerminalRemoteSshCommand(host.id)
       onOpenTerminalRequest({
         reuseKey: `terminal-remote:${host.id}`,
-        startupCommand: `${command}\r`,
+        remoteHostId: host.id,
         title: host.name
       })
     } catch (error) {

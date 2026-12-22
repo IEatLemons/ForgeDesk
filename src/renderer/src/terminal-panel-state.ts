@@ -1,4 +1,6 @@
 export type TerminalPanelSession = {
+  monitorView?: import('../../shared/terminal-host-monitor').TerminalMonitorView
+  remoteHostId?: string
   id: string
   title: string
   cwd: string

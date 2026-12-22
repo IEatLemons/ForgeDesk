@@ -428,7 +428,7 @@ import {
   type ProjectListGroupFilter
 } from './project-list-view'
 import { TerminalWorkspace } from './terminal-panel'
-import type { TerminalOpenRequest } from './terminal-panel-events'
+import type { TerminalOpenRequest, TerminalWindowSelection } from '../../shared/terminal-window'
 import { TerminalRemoteShortcuts } from './terminal-remote-shortcuts'
 import { TaskWorkspacePanel as TaskListPanel } from './task-workspace-panel'
 import { ProjectTasksPanel } from './project-tasks-panel'
@@ -15077,6 +15077,8 @@ function ProjectOverview({
   onOpenSettings,
   onOpenAiTools,
   onOpenTerminalRequest,
+  terminalDetached = false,
+  onDetachTerminal,
   resolvedTheme,
   onOpenProjectGitTasks,
   onRefreshProjectGitTasks,
@@ -15099,6 +15101,8 @@ function ProjectOverview({
   onOpenSettings: () => void
   onOpenAiTools: () => void
   onOpenTerminalRequest: (request: Omit<TerminalOpenRequest, 'requestId'>) => void
+  terminalDetached?: boolean
+  onDetachTerminal?: (selection: TerminalWindowSelection) => void
   resolvedTheme: ResolvedTheme
   onOpenProjectGitTasks: () => void
   onRefreshProjectGitTasks: () => Promise<void>
@@ -15336,9 +15340,11 @@ function ProjectOverview({
   }
 
   function queueTerminalOpen(request: Omit<TerminalOpenRequest, 'requestId'>): void {
-    terminalRequestSeqRef.current += 1
-    setTerminalOpenRequest({ ...request, requestId: terminalRequestSeqRef.current })
-    onOpenTerminalRequest(request)
+    if (workspaceNavigation || terminalDetached) {
+      onOpenTerminalRequest(request)
+      return
+    }
+    setTerminalOpenRequest({ ...request, requestId: ++terminalRequestSeqRef.current })
   }
 
   function openProjectTerminal(project: Project): void {
@@ -17315,8 +17321,12 @@ function ProjectOverview({
                 {
                   key: 'terminal',
                   label: '终端',
-                  children: (
+                  children: terminalDetached ? (
+                    <Button icon={<ExportOutlined />} onClick={() => onOpenTerminalRequest(selectedProjectTerminalRequest ?? {})}>转到独立终端</Button>
+                  ) : (
                     <TerminalWorkspace
+                      visible={activeProjectDetailTab === 'terminal'}
+                      onDetach={onDetachTerminal}
                       defaultCwd={selectedProjectTerminalRequest?.cwd ?? selectedProject.workspacePath}
                       defaultReuseKey={selectedProjectTerminalRequest?.reuseKey}
                       defaultTitle={selectedProjectTerminalRequest?.title ?? selectedProject.name}
@@ -22730,6 +22740,10 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   if (route.scope === 'project') lastProjectRoute.current = route
   if (route.scope === 'global' && route.area === 'ai' && route.page !== 'assistant') lastAiRoute.current = route
   function setActiveKey(key: AppActiveKey): void {
+    if (key === 'terminal' && terminalDetached) {
+      void presentTerminal()
+      return
+    }
     setLegacyActiveKey(key === 'overview' ? 'projects' : key)
     if (modernLayout) {
       if (key === 'terminal') { setTerminalVisible(true); setTerminalVisited(true) }
@@ -22765,6 +22779,30 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   const [initializationLoading, setInitializationLoading] = useState(true)
   const [terminalOpenRequest, setTerminalOpenRequest] = useState<TerminalOpenRequest | null>(null)
   const [terminalRemoteDrawerOpen, setTerminalRemoteDrawerOpen] = useState(false)
+  const [terminalDetached, setTerminalDetached] = useState(false)
+  const [terminalRestore, setTerminalRestore] = useState<TerminalWindowSelection>({})
+  const activeTerminal = useRef<string | null>(null)
+  const trackTerminal = useCallback((id: string | null) => { activeTerminal.current = id }, [])
+  const terminalProject = terminalOpenRequest ? terminalOpenRequest.projectId : terminalRestore.projectId
+  const dockTerminal = useCallback((selection: TerminalWindowSelection) => {
+    setTerminalRestore(selection)
+    setTerminalOpenRequest(null)
+    setTerminalDetached(false)
+    setTerminalVisited(true)
+    setTerminalVisible(true)
+    if (!modernLayout) setLegacyActiveKey('terminal')
+  }, [modernLayout])
+  useEffect(() => {
+    let current = true
+    const off = window.forgeDesk?.onTerminalDocked?.((selection) => {
+      current = false
+      dockTerminal(selection)
+    })
+    window.forgeDesk?.isTerminalDetached?.().then((detached) => {
+      if (current && detached) setTerminalDetached(true)
+    }).catch(() => undefined)
+    return () => { current = false; off?.() }
+  }, [dockTerminal])
   const [systemLogs, setSystemLogs] = useState<SystemLogEntry[]>([])
   const [systemLogDrawerOpen, setSystemLogDrawerOpen] = useState(false)
   const [systemLogFilter, setSystemLogFilter] = useState<SystemLogFilter>('all')
@@ -23116,10 +23154,41 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     </div>
   ) : null
 
-  function openTerminalRequest(request: Omit<TerminalOpenRequest, 'requestId'>): void {
-    terminalOpenRequestIdRef.current += 1
-    setTerminalOpenRequest({ ...request, requestId: terminalOpenRequestIdRef.current })
+  async function detachTerminal(fromProject?: TerminalWindowSelection): Promise<void> {
+    if (!window.forgeDesk?.openTerminalWindow) {
+      message.warning('请在 ForgeDesk 桌面应用中打开独立终端')
+      return
+    }
+    try {
+      const selection = fromProject ?? { sessionId: activeTerminal.current ?? undefined, projectId: terminalProject }
+      if (!await window.forgeDesk.openTerminalWindow(selection)) return
+      setTerminalDetached(true)
+      setTerminalVisible(false)
+      setTerminalOpenRequest(null)
+      if (!modernLayout) setLegacyActiveKey('projects')
+    } catch (error) {
+      message.error(getErrorMessage(error, '无法打开独立终端'))
+    }
+  }
+
+  async function presentTerminal(request?: TerminalOpenRequest): Promise<void> {
+    if (terminalDetached) {
+      try {
+        if (await window.forgeDesk?.presentTerminalWindow(request)) return
+      } catch (error) {
+        // Delivery is uncertain. Never replay a command automatically on IPC failure.
+        message.error(getErrorMessage(error, '无法切换到独立终端'))
+        return
+      }
+      setTerminalDetached(false)
+    }
+    if (request) setTerminalOpenRequest(request)
     if (modernLayout) { setTerminalVisible(true); setTerminalVisited(true) }
+    else setLegacyActiveKey('terminal')
+  }
+
+  function openTerminalRequest(request: Omit<TerminalOpenRequest, 'requestId'>): void {
+    void presentTerminal({ ...request, requestId: ++terminalOpenRequestIdRef.current })
   }
 
   function openNavigationKey(key: AppNavigationKey): void {
@@ -23206,7 +23275,6 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
 
   function openGlobalTerminalRequest(request: Omit<TerminalOpenRequest, 'requestId'>): void {
     openTerminalRequest(request)
-    setActiveKey('terminal')
   }
 
   async function handleGlobalAppUpdateCheck(): Promise<void> {
@@ -23571,8 +23639,12 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       else setActiveKey('terminal')
     }
     const terminal = (
-      <WorkspaceTerminalPanel visible={terminalVisible} onHide={() => setTerminalVisible(false)} onOpenRemote={() => setTerminalRemoteDrawerOpen(true)}>
-        {terminalVisited ? <TerminalWorkspace autoOpen={false} defaultTitle="ForgeDesk CLI" openRequest={terminalOpenRequest} projectId={terminalOpenRequest?.projectId} resolvedTheme={resolvedTheme} /> : null}
+      <WorkspaceTerminalPanel visible={terminalVisible && !terminalDetached} onDetach={detachTerminal} onHide={() => setTerminalVisible(false)} onOpenRemote={() => setTerminalRemoteDrawerOpen(true)}>
+        {terminalVisited && !terminalDetached ? (
+          <TerminalWorkspace autoOpen={false} defaultTitle="ForgeDesk CLI" visible={terminalVisible}
+            initialSessionId={terminalRestore.sessionId} onActiveSession={trackTerminal}
+            openRequest={terminalOpenRequest} projectId={terminalProject} resolvedTheme={resolvedTheme} />
+        ) : null}
       </WorkspaceTerminalPanel>
     )
     return <div className="workspace-production-root">
@@ -23637,7 +23709,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     )
   }
 
-  if (activeKey === 'terminal') {
+  if (activeKey === 'terminal' && !terminalDetached) {
     return (
       <>
         <AppTitleBar appMode={appMode} breadcrumbs={titlebarBreadcrumbs} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
@@ -23652,17 +23724,17 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
                 <Typography.Text type="secondary">命令行工具</Typography.Text>
               </Space>
             </div>
-            <Button
-              className="terminal-remote-trigger"
-              icon={<BranchesOutlined />}
-              onClick={() => setTerminalRemoteDrawerOpen(true)}
-            >
-              远程管理
-            </Button>
+            <Space>
+              <Button icon={<ExportOutlined />} onClick={() => detachTerminal()}>独立窗口</Button>
+              <Button className="terminal-remote-trigger" icon={<BranchesOutlined />} onClick={() => setTerminalRemoteDrawerOpen(true)}>
+                远程管理
+              </Button>
+            </Space>
           </div>
           <div className="terminal-mode-body">
             <div className="terminal-mode-terminal">
-              <TerminalWorkspace defaultTitle="ForgeDesk CLI" openRequest={terminalOpenRequest} resolvedTheme={resolvedTheme} />
+              <TerminalWorkspace defaultTitle="ForgeDesk CLI" initialSessionId={terminalRestore.sessionId}
+                onActiveSession={trackTerminal} projectId={terminalProject} openRequest={terminalOpenRequest} resolvedTheme={resolvedTheme} />
             </div>
           </div>
           <ReleasePublishTaskDock />
@@ -23719,6 +23791,8 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
                 onOpenSettings={() => message.info('项目窗口只保留项目功能，通用设置请在主窗口打开')}
                 onOpenAiTools={() => message.info('AI 工具请在主窗口打开')}
                 onOpenTerminalRequest={openTerminalRequest}
+                terminalDetached={terminalDetached}
+                onDetachTerminal={detachTerminal}
                 resolvedTheme={resolvedTheme}
                 onOpenProjectGitTasks={() => message.info('任务日志请在主窗口打开')}
                 onRefreshProjectGitTasks={refreshProjectGitTaskLogs}
@@ -23845,6 +23919,8 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
                 onOpenSettings={() => openNavigationKey('settings')}
                 onOpenAiTools={() => setActiveKey('ai-tools')}
                 onOpenTerminalRequest={openTerminalRequest}
+                terminalDetached={terminalDetached}
+                onDetachTerminal={detachTerminal}
                 resolvedTheme={resolvedTheme}
                 onOpenProjectGitTasks={() => setProjectGitTaskDrawerOpen(true)}
                 onRefreshProjectGitTasks={refreshProjectGitTaskLogs}

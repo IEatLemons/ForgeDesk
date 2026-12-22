@@ -50,6 +50,15 @@ describe('terminal output waiting for a pane', () => {
     assert.deepEqual(pending.take('other-terminal'), ['other output'])
   })
 
+  it('can replay saved output with replies disabled before processing live bytes', () => {
+    const pending = new TerminalPendingOutput()
+    pending.setSnapshot('session', ['saved', '\x1b[6n'])
+    pending.append('session', 'live')
+    assert.deepEqual(pending.takeSnapshot('session'), ['saved', '\x1b[6n'])
+    assert.deepEqual(pending.takeSnapshot('session'), [])
+    assert.deepEqual(pending.take('session'), ['live'])
+  })
+
   it('releases pending output when a pane is discarded or the workspace is reset', () => {
     const pending = new TerminalPendingOutput()
     pending.setSnapshot('closed-terminal', ['saved history'])

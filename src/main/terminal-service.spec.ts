@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it, type TestContext } from 'node:test'
+import { TerminalHostMonitor } from './terminal-host-monitor.js'
 import {
   TerminalService,
   mapTerminalPtyError,
@@ -10,7 +11,8 @@ import {
   resolveTerminalShell,
   type TerminalPtyExit,
   type TerminalPtyFactory,
-  type TerminalPtyLike
+  type TerminalPtyLike,
+  type TerminalPtyOptions
 } from './terminal-service.js'
 
 class FakePty implements TerminalPtyLike {
@@ -64,6 +66,152 @@ class FakePty implements TerminalPtyLike {
     }
   }
 }
+
+function managedTerminal(t: TestContext, spawnError?: Error) {
+  const spawned: Array<{ file: string; args: string[]; options: TerminalPtyOptions; pty: FakePty }> = []
+  const prepared: string[] = []
+  const disposed: string[] = []
+  const sampled: string[] = []
+  const monitor = new TerminalHostMonitor(() => assert.fail('unexpected SSH process'))
+  const service = new TerminalService({
+    env: { PATH: '/usr/bin', SHELL: '/bin/sh' },
+    homeDirectory: resolve('.'),
+    prepareHost: id => {
+      prepared.push(id)
+      if (id === 'missing') throw new Error('远程主机不存在')
+      const host = monitor.prepare({
+        id, groupId: 'group', name: id, host: id + '.test', username: 'ops', port: 2222,
+        identityFile: 'private key', notes: '', createdAt: '', updatedAt: ''
+      })
+      t.after(host.dispose)
+      return {
+        command: host.command,
+        sample: () => {
+          sampled.push(id)
+          return host.sample()
+        },
+        dispose: () => {
+          disposed.push(id)
+          host.dispose()
+        }
+      }
+    },
+    ptyFactory: (file, args, options) => {
+      if (spawnError) throw spawnError
+      const pty = new FakePty(options.cols ?? 80, options.rows ?? 24)
+      spawned.push({ file, args, options, pty })
+      return pty
+    }
+  })
+  return { service, spawned, prepared, disposed, sampled }
+}
+
+describe('managed SSH terminals', () => {
+  it('uses the saved host and trusted environment, ignoring command, startup and reuse overrides', async t => {
+    const { service, spawned, prepared, sampled } = managedTerminal(t)
+    const session = service.create({
+      remoteHostId: '  api  ', reuseKey: 'terminal-remote:other',
+      directCommand: { file: '/bin/sh', args: ['-c', 'echo ignored'] },
+      startupCommand: 'echo ignored\r', env: { PATH: '/untrusted', SSH_ASKPASS: 'ignored' }
+    })
+    assert.deepEqual(prepared, ['api'])
+    assert.equal(session.launchMode, 'direct')
+    assert.equal(session.remoteHostId, 'api')
+    assert.equal(session.reuseKey, 'terminal-remote:api')
+    const { file, args, options, pty } = spawned[0]
+    assert.equal(file, 'ssh')
+    assert.deepEqual(args.slice(-8), ['-i', 'private key', '-p', '2222', '-l', 'ops', '--', 'api.test'])
+    if (process.platform !== 'win32') {
+      assert.ok(args.includes('ControlMaster=yes'))
+      assert.ok(args.includes('ControlPersist=no'))
+      assert.ok(args.includes('-S'))
+    }
+    assert.equal(options.env?.PATH, '/usr/bin')
+    assert.equal(options.env?.SSH_ASKPASS, undefined)
+    assert.deepEqual(pty.writes, [])
+    assert.deepEqual(service.list(), [{ ...session, output: [] }])
+    assert.doesNotMatch(JSON.stringify(service.list()), /private key|forgedesk-ssh/)
+    assert.equal((await service.sampleHost(session.id)).status, process.platform === 'win32' ? 'unsupported' : 'waiting')
+    assert.deepEqual(sampled, ['api'])
+    service.close(session.id)
+  })
+
+  it('refuses missing or malformed hosts and reserved reuse keys without falling back to a shell', async t => {
+    const { service, spawned, prepared } = managedTerminal(t)
+    const fallback = { directCommand: { file: '/bin/sh' }, startupCommand: 'echo ignored\r' }
+    for (const id of ['', '   ', null, 123]) {
+      assert.throws(() => service.create({ ...fallback, remoteHostId: id as string }), /远程主机标识无效/)
+    }
+    assert.throws(() => service.create({ remoteHostId: 'api', title: 12 as unknown as string }), /终端标题无效/)
+    assert.throws(() => service.create({ ...fallback, remoteHostId: 'missing' }), /远程主机不存在/)
+    assert.throws(() => new TerminalService().create({ ...fallback, remoteHostId: 'api' }), /远程连接不存在/)
+    assert.deepEqual(prepared, ['missing'])
+    assert.equal(spawned.length, 0)
+
+    const remote = service.create({ remoteHostId: 'api' })
+    assert.throws(() => service.create({ ...fallback, reuseKey: remote.reuseKey }), /请从远程连接选择主机/)
+    const local = service.create({ directCommand: { file: 'ssh', args: ['api.test'] } })
+    await assert.rejects(service.sampleHost(local.id), /未连接远程主机/)
+    service.close(local.id)
+    service.close(remote.id)
+  })
+
+  it('reuses only the same live host and disposes each monitor exactly once across exit and close', async t => {
+    const { service, spawned, prepared, sampled, disposed } = managedTerminal(t)
+    const api = service.create({ remoteHostId: 'api' })
+    const reused = service.create({ remoteHostId: 'api', title: 'API' })
+    assert.equal(reused.id, api.id)
+    assert.equal(reused.title, 'API')
+    const web = service.create({ remoteHostId: 'web', reuseKey: api.reuseKey })
+    assert.notEqual(web.id, api.id)
+    assert.deepEqual(prepared, ['api', 'web'])
+    assert.equal(spawned.length, 2)
+
+    spawned[0].pty.emitExit({ exitCode: 1 })
+    assert.equal(service.getSession(api.id).exited, true)
+    await assert.rejects(service.sampleHost(api.id), /未连接远程主机/)
+    await service.sampleHost(web.id)
+    assert.deepEqual(sampled, ['web'])
+    assert.deepEqual(disposed, ['api'])
+    const reopened = service.create({ remoteHostId: 'api' })
+    assert.notEqual(reopened.id, api.id)
+    assert.deepEqual(prepared, ['api', 'web', 'api'])
+    assert.throws(() => service.getSession(api.id), /会话不存在/)
+
+    service.close(web.id)
+    assert.equal(spawned[1].pty.killed, true)
+    spawned[1].pty.emitExit({ exitCode: 0 })
+    await assert.rejects(service.sampleHost(web.id), /会话不存在/)
+    spawned[2].pty.emitExit({ exitCode: 0 })
+    service.close(reopened.id)
+    assert.deepEqual(disposed, ['api', 'web', 'api'])
+    assert.deepEqual(service.list(), [])
+  })
+
+  it('keeps the monitoring view only for the original live SSH session', t => {
+    const { service, spawned } = managedTerminal(t)
+    const first = service.create({ remoteHostId: 'api' })
+    assert.equal(first.monitorView, undefined)
+    service.setMonitorView(first.id, 'details')
+    assert.equal(service.list()[0].monitorView, 'details')
+    service.setMonitorView(first.id, undefined)
+    assert.equal(service.list()[0].monitorView, undefined)
+    service.setMonitorView(first.id, 'summary')
+    spawned[0].pty.emitExit({ exitCode: 0 })
+    assert.equal(service.getSession(first.id).monitorView, undefined)
+    const replacement = service.create({ remoteHostId: 'api' })
+    service.setMonitorView(first.id, 'details')
+    assert.equal(service.getSession(replacement.id).monitorView, undefined)
+    service.close(replacement.id)
+  })
+
+  it('disposes the prepared monitor if spawning the PTY fails', t => {
+    const { service, disposed } = managedTerminal(t, new Error('posix_spawnp failed.'))
+    assert.throws(() => service.create({ remoteHostId: 'api' }), /终端运行时初始化失败/)
+    assert.deepEqual(disposed, ['api'])
+    assert.deepEqual(service.list(), [])
+  })
+})
 
 describe('terminal service', () => {
   it('normalizes empty, tilde, and explicit terminal directories', async () => {

@@ -1,4 +1,4 @@
-import { FullscreenExitOutlined, FullscreenOutlined } from '@ant-design/icons'
+import { ExportOutlined, FullscreenExitOutlined, FullscreenOutlined } from '@ant-design/icons'
 import { Button, Space, Tooltip, Typography } from 'antd'
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 
@@ -8,11 +8,12 @@ const minimumHeight = 160
 type Props = {
   visible: boolean
   children: ReactNode
+  onDetach: () => void
   onHide: () => void
   onOpenRemote: () => void
 }
 
-export function WorkspaceTerminalPanel({ visible, children, onHide, onOpenRemote }: Props): JSX.Element {
+export function WorkspaceTerminalPanel({ visible, children, onDetach, onHide, onOpenRemote }: Props): JSX.Element {
   const [height, setHeight] = useState(() => {
     try {
       const saved = Number(localStorage.getItem(heightStorageKey))
@@ -99,6 +100,7 @@ export function WorkspaceTerminalPanel({ visible, children, onHide, onOpenRemote
         <Typography.Text strong>终端 · 导航切换时保持运行</Typography.Text>
         <Space onDoubleClick={(event) => event.stopPropagation()}>
           <Button size="small" onClick={onOpenRemote}>远程连接</Button>
+          <Button size="small" icon={<ExportOutlined />} onClick={() => { setFullscreen(false); onDetach() }}>独立窗口</Button>
           <Tooltip title={fullscreenLabel}>
             <Button size="small" aria-label={fullscreenLabel} aria-pressed={fullscreen} icon={fullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />} onClick={() => setFullscreen((current) => !current)}>
               {fullscreen ? '还原' : '全屏'}

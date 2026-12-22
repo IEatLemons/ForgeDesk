@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { ConfigProvider, theme } from 'antd'
 import App from './App'
+import { DetachedTerminal } from './terminal-window'
 import {
   getSystemThemePreference,
   readStoredThemePreference,
@@ -12,6 +13,8 @@ import {
   type ThemePreference
 } from './app-theme'
 import './styles.css'
+
+const terminalOnly = new URLSearchParams(window.location.search).get('terminalWindow') === '1'
 
 function ForgeDeskRoot(): JSX.Element {
   const [themePreference, setThemePreference] = useState(readStoredThemePreference)
@@ -63,7 +66,9 @@ function ForgeDeskRoot(): JSX.Element {
 
   return (
     <ConfigProvider theme={themeConfig}>
-      <App themePreference={themePreference} resolvedTheme={resolvedTheme} onThemePreferenceChange={saveThemePreference} />
+      {terminalOnly
+        ? <DetachedTerminal resolvedTheme={resolvedTheme} />
+        : <App themePreference={themePreference} resolvedTheme={resolvedTheme} onThemePreferenceChange={saveThemePreference} />}
     </ConfigProvider>
   )
 }

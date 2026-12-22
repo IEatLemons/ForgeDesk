@@ -3,6 +3,7 @@ import type { RailwayOAuthLoginInput } from '../shared/railway-oauth'
 import type { SystemCleanupStartInput, SystemCleanupTrashInput, SystemCleanupBulkTrashInput } from '../shared/system-cleanup'
 import type { CockpitImportInput } from '../shared/cockpit-import'
 import type { ServiceHealthCheckScope } from '../shared/service-health'
+import type { TerminalOpenRequest, TerminalWindowSelection } from '../shared/terminal-window'
 import { contextBridge, ipcRenderer } from 'electron'
 import { parseGitIpcPayload } from './git-ipc'
 import type { MobileAccessApi } from '../shared/mobile-access'
@@ -504,6 +505,24 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   saveTerminalRemoteHost: (input: TerminalRemoteHostInput) => ipcRenderer.invoke('terminal:remote-host:save', input),
   deleteTerminalRemoteHost: (hostId: string) => ipcRenderer.invoke('terminal:remote-host:delete', hostId),
   getTerminalRemoteSshCommand: (hostId: string) => ipcRenderer.invoke('terminal:remote-host:ssh-command', hostId),
+  openTerminalWindow: (selection: TerminalWindowSelection) => ipcRenderer.invoke('terminal-window:open', selection),
+  presentTerminalWindow: (request?: TerminalOpenRequest) => ipcRenderer.invoke('terminal-window:present', request),
+  isTerminalDetached: () => ipcRenderer.invoke('terminal-window:detached'),
+  updateTerminalSelection: (selection: TerminalWindowSelection) => ipcRenderer.send('terminal-window:selection', selection),
+  onTerminalDocked: (listener: (selection: TerminalWindowSelection) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, value: TerminalWindowSelection) => listener(value)
+    ipcRenderer.on('terminal-window:docked', wrapped)
+    return () => ipcRenderer.removeListener('terminal-window:docked', wrapped)
+  },
+  onTerminalWindowRequest: (listener: (request: TerminalOpenRequest) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, value: TerminalOpenRequest) => listener(value)
+    ipcRenderer.on('terminal-window:request', wrapped)
+    ipcRenderer.send('terminal-window:ready')
+    return () => ipcRenderer.removeListener('terminal-window:request', wrapped)
+  },
+  setTerminalMonitorView: (id: string, view?: import('../shared/terminal-host-monitor').TerminalMonitorView) =>
+    ipcRenderer.send('terminal:monitor-view', id, view),
+  sampleTerminalHost: (id: string) => ipcRenderer.invoke('terminal:sample-host', id),
   listTerminals: () => ipcRenderer.invoke('terminal:list'),
   openTerminal: (input?: TerminalCreateInput) => ipcRenderer.invoke('terminal:create', input),
   writeTerminal: (sessionId: string, data: string) => ipcRenderer.invoke('terminal:write', sessionId, data),

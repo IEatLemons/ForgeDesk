@@ -1,0 +1,236 @@
+.terminal-host-layout {
+  position: relative;
+  flex: 1 1 0;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+  container: terminal-host / inline-size;
+}
+
+.terminal-host-layout > .terminal-pane-stack {
+  grid-area: 2 / 1;
+  z-index: 0;
+}
+
+.terminal-host-bar,
+.terminal-host-details {
+  color: var(--app-text);
+  background: var(--terminal-panel-bg);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  min-width: 0;
+}
+
+.terminal-host-bar,
+.terminal-host-bar button,
+.terminal-host-details header,
+.terminal-host-layout .host-reading,
+.terminal-host-layout .host-summary,
+.terminal-host-layout .host-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.terminal-host-bar {
+  grid-area: 1 / 1 / 2 / -1;
+  box-sizing: border-box;
+  padding: 0 10px;
+  height: 34px;
+  border-bottom: 1px solid var(--terminal-panel-border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.terminal-host-layout .host-status {
+  flex: none;
+  font-weight: 600;
+  gap: 6px;
+}
+
+.terminal-host-layout .host-status > .anticon {
+  color: var(--primary);
+  font-size: 15px;
+}
+
+.terminal-host-layout .host-live {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success-text);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-text) 12%, transparent);
+}
+
+.terminal-host-bar button {
+  flex: none;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--app-muted);
+  font: inherit;
+  line-height: 24px;
+  padding: 0 7px;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.terminal-host-bar .host-action {
+  margin-left: auto;
+}
+
+.terminal-host-bar button:hover,
+.terminal-host-bar button[aria-expanded='true'],
+.terminal-host-bar .host-status:is([data-state='idle'], [data-state='unavailable'], [data-state='unsupported']) ~ button {
+  color: var(--primary);
+  background: var(--terminal-remote-accent-soft);
+}
+
+.terminal-host-bar button:focus-visible,
+.terminal-host-details:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.terminal-host-layout .host-message,
+.terminal-host-layout .host-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--app-muted);
+  padding-left: 8px;
+  gap: 16px;
+}
+
+.terminal-host-layout .host-summary b {
+  color: var(--app-text);
+  font-weight: 600;
+}
+
+.terminal-host-layout .is-attention,
+.terminal-host-bar .host-status:is([data-state='unavailable'], [data-state='unsupported']) + .host-message {
+  color: var(--warning-text);
+}
+
+.terminal-host-details {
+  grid-area: 2 / 2;
+  box-sizing: border-box;
+  width: 286px;
+  padding: 12px 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-left: 1px solid var(--terminal-panel-border);
+}
+
+.terminal-host-details header,
+.terminal-host-layout .host-reading {
+  justify-content: space-between;
+}
+
+.terminal-host-details header {
+  margin-bottom: 6px;
+}
+
+.terminal-host-details header strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+
+.terminal-host-details time,
+.terminal-host-layout small,
+.terminal-host-details .is-unknown {
+  color: var(--app-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.terminal-host-details time,
+.terminal-host-layout .host-reading strong {
+  white-space: nowrap;
+}
+
+.terminal-host-details section {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--terminal-panel-border);
+}
+
+.terminal-host-layout .host-trend {
+  flex: 1;
+  min-width: 0;
+  max-width: 112px;
+  height: 22px;
+  background: linear-gradient(to top, var(--app-border) 1px, transparent 1px);
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 1.65;
+  stroke-linejoin: round;
+}
+
+.terminal-host-layout .host-inbound .host-trend {
+  stroke: var(--success-text);
+}
+
+.terminal-host-layout .host-track {
+  border-radius: 4px;
+  height: 4px;
+  margin: 5px 0 3px;
+  background: var(--app-border);
+  overflow: hidden;
+}
+
+.terminal-host-layout .host-track span {
+  display: block;
+  height: 100%;
+  color: var(--primary);
+  background: currentColor;
+}
+
+.terminal-host-layout .host-track .is-attention {
+  color: var(--warning-text);
+}
+
+.terminal-host-details dl {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+}
+
+.terminal-host-details dl dd {
+  margin: 0;
+  font-weight: 500;
+}
+
+@container terminal-host (width < 820px) {
+  .host-summary .host-network { display: none; }
+  .terminal-host-details {
+    position: absolute;
+    grid-column: 1 / -1;
+    inset: 0 0 0 auto;
+    z-index: 1;
+    max-width: 100%;
+    box-shadow: -8px 0 20px rgb(0 0 0 / 9%);
+  }
+}
+
+@container terminal-host (width < 600px) {
+  .host-summary .host-security,
+  .host-message > span { display: none; }
+}
+
+@container terminal-host (width < 470px) {
+  .host-summary .host-disk,
+  .terminal-host-bar button > .anticon { display: none; }
+  .terminal-host-bar { gap: 4px; padding: 0 6px; }
+  .terminal-host-layout .host-summary { gap: 8px; }
+}
+
+@container terminal-host (width < 360px) {
+  .terminal-host-layout .host-summary { display: none; }
+  .terminal-host-layout .host-message { padding-left: 0; }
+}

@@ -11509,6 +11509,7 @@ button.app-status-bar-item:hover {
 
 .terminal-tab-list {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -11777,11 +11778,11 @@ button.app-status-bar-item:hover {
 
 .terminal-pane {
   position: absolute;
-  inset: 0;
+  /* FitAddon measures the entire parent, including padding. Keep gutters outside it. */
+  inset: 8px 10px;
   display: none;
   min-width: 0;
   min-height: 0;
-  padding: 8px 10px;
 }
 
 .terminal-pane.is-active {
@@ -11790,6 +11791,10 @@ button.app-status-bar-item:hover {
 
 .terminal-pane .xterm {
   height: 100%;
+}
+
+.terminal-pane .xterm .xterm-viewport {
+  background-color: var(--terminal-viewport-bg);
 }
 
 .terminal-empty {

@@ -1,0 +1,78 @@
+.terminal-appearance {
+  display: grid;
+  gap: 8px;
+  width: min(228px, calc(100vw - 56px));
+  max-height: calc(100vh - 64px);
+  overflow: auto;
+  color: var(--app-text);
+  font-size: 13px;
+}
+
+.terminal-appearance-row,
+.terminal-appearance-option {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.terminal-appearance-row {
+  padding-left: 6px;
+}
+
+.terminal-appearance-row:last-child {
+  padding: 12px 6px 2px;
+  border-top: 1px solid var(--app-border);
+}
+
+.terminal-appearance-row button:first-of-type {
+  margin-left: auto;
+}
+
+.terminal-appearance-row output {
+  min-width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-appearance-option {
+  min-height: 36px;
+  padding: 0 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.terminal-appearance-option:hover {
+  background: var(--subtle-bg-strong);
+}
+
+.terminal-appearance-option:has(:checked) {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.terminal-appearance-option input {
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+
+.terminal-appearance-swatches {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 5px 9px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px rgb(100 116 139 / 20%);
+}
+
+.terminal-appearance-swatches b {
+  margin-right: 4px;
+  font: 600 13px/14px monospace;
+}
+
+.terminal-appearance-swatches i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}

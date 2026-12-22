@@ -4,6 +4,7 @@ import {
   CodeOutlined,
   DeleteOutlined,
   EditOutlined,
+  ExportOutlined,
   FileTextOutlined,
   PlusOutlined,
   ReloadOutlined
@@ -17,6 +18,8 @@ import { getErrorMessage as getNormalizedErrorMessage } from './error-messages'
 import type { ResolvedTheme } from './app-theme'
 import type { ProjectTerminalCommandRecord, TerminalCreateInput, TerminalSessionSnapshot } from './data'
 import type { TerminalOpenRequest } from './terminal-panel-events'
+import { TerminalHostOverview } from './terminal-host-overview'
+import { TerminalAppearancePicker, useTerminalAppearance, type TerminalAppearance } from './terminal-appearance'
 import { TerminalPendingOutput } from './terminal-pending-output'
 import {
   closeTerminalTab,
@@ -36,6 +39,10 @@ type TerminalHandle = {
 
 type TerminalWorkspaceProps = {
   ariaLabel?: string
+  visible?: boolean
+  initialSessionId?: string
+  onActiveSession?: (id: string | null) => void
+  onDetach?: (selection: { sessionId?: string; projectId?: string }) => void
   autoOpen?: boolean
   defaultCwd?: string
   defaultDirectCommand?: TerminalCreateInput['directCommand']
@@ -44,6 +51,7 @@ type TerminalWorkspaceProps = {
   defaultTitle?: string
   emptyActionLabel?: string
   openRequest?: TerminalOpenRequest | null
+  onRequestHandled?: (request: TerminalOpenRequest) => void
   projectId?: string
   resolvedTheme?: ResolvedTheme
 }
@@ -55,7 +63,7 @@ type TerminalCommandForm = {
 
 type TerminalPaneProps = {
   active: boolean
-  resolvedTheme: ResolvedTheme
+  appearance: TerminalAppearance
   session: TerminalPanelSession
   onDispose: (sessionId: string) => void
   onReady: (sessionId: string, handle: TerminalHandle) => void
@@ -67,57 +75,7 @@ function getErrorMessage(error: unknown): string {
   return getNormalizedErrorMessage(error, '终端操作失败')
 }
 
-function getTerminalTheme(resolvedTheme: ResolvedTheme): NonNullable<Terminal['options']['theme']> {
-  if (resolvedTheme === 'dark') {
-    return {
-      background: '#101318',
-      black: '#111827',
-      blue: '#60a5fa',
-      brightBlack: '#6b7280',
-      brightBlue: '#93c5fd',
-      brightCyan: '#67e8f9',
-      brightGreen: '#86efac',
-      brightMagenta: '#f0abfc',
-      brightRed: '#fca5a5',
-      brightWhite: '#ffffff',
-      brightYellow: '#fde68a',
-      cursor: '#f8fafc',
-      cyan: '#22d3ee',
-      foreground: '#d8dee9',
-      green: '#4ade80',
-      magenta: '#d946ef',
-      red: '#f87171',
-      selectionBackground: '#334155',
-      white: '#e5e7eb',
-      yellow: '#facc15'
-    }
-  }
-
-  return {
-    background: '#fbfcfe',
-    black: '#1f2937',
-    blue: '#2563eb',
-    brightBlack: '#64748b',
-    brightBlue: '#1d4ed8',
-    brightCyan: '#0e7490',
-    brightGreen: '#15803d',
-    brightMagenta: '#a21caf',
-    brightRed: '#b91c1c',
-    brightWhite: '#111827',
-    brightYellow: '#a16207',
-    cursor: '#172033',
-    cyan: '#0891b2',
-    foreground: '#334155',
-    green: '#16a34a',
-    magenta: '#c026d3',
-    red: '#dc2626',
-    selectionBackground: '#dbeafe',
-    white: '#475569',
-    yellow: '#ca8a04'
-  }
-}
-
-function TerminalPane({ active, resolvedTheme, session, onDispose, onReady, onResize, onWriteError }: TerminalPaneProps): JSX.Element {
+function TerminalPane({ active, appearance, session, onDispose, onReady, onResize, onWriteError }: TerminalPaneProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)
   const terminalRef = useRef<Terminal | null>(null)
@@ -126,7 +84,7 @@ function TerminalPane({ active, resolvedTheme, session, onDispose, onReady, onRe
     const terminal = terminalRef.current
     const fitAddon = fitAddonRef.current
 
-    if (!terminal || !fitAddon) {
+    if (!terminal || !fitAddon || !containerRef.current?.clientWidth || !containerRef.current.clientHeight) {
       return
     }
 
@@ -148,12 +106,15 @@ function TerminalPane({ active, resolvedTheme, session, onDispose, onReady, onRe
     const terminal = new Terminal({
       cursorBlink: true,
       fontFamily: 'Menlo, Monaco, Consolas, "Liberation Mono", monospace',
-      fontSize: 13,
+      fontSize: appearance.fontSize,
+      minimumContrastRatio: 4.5,
+      cursorStyle: 'bar',
+      cursorWidth: 2,
       letterSpacing: 0,
-      lineHeight: 1.2,
+      lineHeight: 1.27,
       macOptionIsMeta: true,
       scrollback: 6000,
-      theme: getTerminalTheme(resolvedTheme)
+      theme: appearance.theme
     })
     const fitAddon = new FitAddon()
     const inputDisposable = terminal.onData((data) => {
@@ -170,14 +131,17 @@ function TerminalPane({ active, resolvedTheme, session, onDispose, onReady, onRe
     terminalRef.current = terminal
     fitAddonRef.current = fitAddon
     resizeObserver.observe(container)
-    onReady(session.id, { terminal, fitAddon })
+    // A StrictMode mount probe must not drain the buffer before the real pane mounts.
+    queueMicrotask(() => {
+      if (terminalRef.current === terminal) onReady(session.id, { terminal, fitAddon })
+    })
     resizeFrame = window.requestAnimationFrame(fitAndReport)
 
     return () => {
       window.cancelAnimationFrame(resizeFrame)
       resizeObserver.disconnect()
       inputDisposable.dispose()
-      onDispose(session.id)
+      if (terminalRef.current === terminal) onDispose(session.id)
       terminal.dispose()
       terminalRef.current = null
       fitAddonRef.current = null
@@ -186,9 +150,11 @@ function TerminalPane({ active, resolvedTheme, session, onDispose, onReady, onRe
 
   useEffect(() => {
     if (terminalRef.current) {
-      terminalRef.current.options.theme = getTerminalTheme(resolvedTheme)
+      terminalRef.current.options.theme = appearance.theme
+      terminalRef.current.options.fontSize = appearance.fontSize
+      fitAndReport()
     }
-  }, [resolvedTheme])
+  }, [appearance, fitAndReport])
 
   useEffect(() => {
     if (!active) {
@@ -259,6 +225,10 @@ function shouldHandleTerminalOpenRequest(request: TerminalOpenRequest, defaultCw
 
 export function TerminalWorkspace({
   ariaLabel = '项目终端',
+  visible = true,
+  initialSessionId,
+  onActiveSession,
+  onDetach,
   autoOpen = true,
   defaultCwd,
   defaultDirectCommand,
@@ -267,9 +237,11 @@ export function TerminalWorkspace({
   defaultTitle,
   emptyActionLabel = '新建终端',
   openRequest,
+  onRequestHandled,
   projectId,
   resolvedTheme = 'light'
 }: TerminalWorkspaceProps): JSX.Element {
+  const appearance = useTerminalAppearance(resolvedTheme)
   const [state, setState] = useState<TerminalPanelState>(() => createTerminalPanelState())
   const [restored, setRestored] = useState(false)
   const [commandModalOpen, setCommandModalOpen] = useState(false)
@@ -284,6 +256,10 @@ export function TerminalWorkspace({
   const terminalHandlesRef = useRef(new Map<string, TerminalHandle>())
   const activeTab = useMemo(() => getActiveTerminalTab(state), [state])
 
+  useEffect(() => {
+    if (restored) onActiveSession?.(state.activeSessionId)
+  }, [restored, state.activeSessionId, onActiveSession])
+
   const reportError = useCallback((error: unknown) => {
     message.error(getErrorMessage(error))
   }, [])
@@ -293,13 +269,20 @@ export function TerminalWorkspace({
   }, [])
 
   const disposeTerminal = useCallback((sessionId: string) => {
-    terminalHandlesRef.current.delete(sessionId)
-    pendingOutput.discard(sessionId)
+    if (terminalHandlesRef.current.delete(sessionId)) pendingOutput.discard(sessionId)
   }, [pendingOutput])
 
   const registerTerminal = useCallback((sessionId: string, handle: TerminalHandle) => {
     terminalHandlesRef.current.set(sessionId, handle)
 
+    const history = pendingOutput.takeSnapshot(sessionId)
+    if (history.length) {
+      // A saved cursor/device query must never send a second reply to the live shell.
+      handle.terminal.options.disableStdin = true
+      handle.terminal.write(history.join(''), () => {
+        if (terminalHandlesRef.current.get(sessionId) === handle) handle.terminal.options.disableStdin = false
+      })
+    }
     for (const chunk of pendingOutput.take(sessionId)) {
       handle.terminal.write(chunk)
     }
@@ -314,6 +297,7 @@ export function TerminalWorkspace({
       try {
         const session = await window.forgeDesk.openTerminal({
           cols: 80,
+          remoteHostId: request.remoteHostId,
           cwd: request.cwd ?? defaultCwd,
           directCommand: request.directCommand ?? defaultDirectCommand,
           reuseKey: request.reuseKey ?? defaultReuseKey,
@@ -384,7 +368,9 @@ export function TerminalWorkspace({
               pendingOutput.setSnapshot(snapshot.id, snapshot.output)
             }
           }
-          setState(createTerminalPanelStateFromSessions(snapshots.map(toTerminalPanelSession), focusRequest))
+          const next = createTerminalPanelStateFromSessions(snapshots.map(toTerminalPanelSession), focusRequest)
+          if (initialSessionId && next.tabs.some((tab) => tab.id === initialSessionId)) next.activeSessionId = initialSessionId
+          setState(next)
         } else if (autoOpen && (!latestOpenRequestRef.current || !shouldHandleTerminalOpenRequest(latestOpenRequestRef.current, defaultCwd, defaultReuseKey))) {
           await openTerminal()
         } else {
@@ -406,10 +392,10 @@ export function TerminalWorkspace({
     return () => {
       cancelled = true
     }
-  }, [autoOpen, defaultCwd, defaultReuseKey, openTerminal, pendingOutput, reportError])
+  }, [autoOpen, defaultCwd, defaultReuseKey, initialSessionId, openTerminal, pendingOutput, reportError])
 
   useEffect(() => {
-    if (!openRequest) {
+    if (!restored || !openRequest) {
       return
     }
 
@@ -424,8 +410,8 @@ export function TerminalWorkspace({
     }
 
     handledOpenRequestKeyRef.current = requestKey
-    openTerminal(openRequest).catch(reportError)
-  }, [defaultCwd, defaultReuseKey, openRequest, openTerminal, reportError])
+    openTerminal(openRequest).catch(reportError).finally(() => onRequestHandled?.(openRequest))
+  }, [defaultCwd, defaultReuseKey, openRequest, onRequestHandled, openTerminal, reportError, restored])
 
   useEffect(() => {
     if (!window.forgeDesk) {
@@ -482,7 +468,7 @@ export function TerminalWorkspace({
       setState((current) => closeTerminalTab(current, tab.id))
     }
 
-    await openTerminal({ cwd: tab.cwd, reuseKey: tab.reuseKey, title: tab.title })
+    await openTerminal({ cwd: tab.cwd, remoteHostId: tab.remoteHostId, reuseKey: tab.reuseKey, title: tab.title })
   }, [activeTab, openTerminal])
 
   const resetCommandForm = useCallback(() => {
@@ -569,7 +555,8 @@ export function TerminalWorkspace({
   const showCommandSidebar = Boolean(projectId && projectCommands.length > 0)
 
   return (
-    <section className="terminal-workspace" aria-label={ariaLabel}>
+    <section className="terminal-workspace" aria-label={ariaLabel}
+      style={{ '--terminal-viewport-bg': appearance.theme.background } as React.CSSProperties}>
       <div className="terminal-workspace-header">
         <div className="terminal-tab-list" role="tablist" aria-label="终端会话">
           {hasTabs ? (
@@ -607,6 +594,12 @@ export function TerminalWorkspace({
           )}
         </div>
         <Space size={4} className="terminal-workspace-actions">
+          {onDetach && (
+            <Button size="small" icon={<ExportOutlined />} onClick={() => onDetach({ sessionId: state.activeSessionId ?? undefined, projectId })}>
+              独立窗口
+            </Button>
+          )}
+          <TerminalAppearancePicker appearance={appearance} />
           {projectId ? (
             <Tooltip title="新增、编辑、删除常用命令">
               <Button className="terminal-command-trigger" size="small" icon={<FileTextOutlined />} onClick={() => setCommandModalOpen(true)}>
@@ -623,31 +616,42 @@ export function TerminalWorkspace({
         </Space>
       </div>
       <div className="terminal-workspace-body">
-        <div className="terminal-pane-stack">
-          {hasTabs ? (
-            state.tabs.map((tab) => (
-              <TerminalPane
-                active={tab.id === state.activeSessionId}
-                key={tab.id}
-                onDispose={disposeTerminal}
-                onReady={registerTerminal}
-                onResize={resizeTerminal}
-                onWriteError={reportError}
-                resolvedTheme={resolvedTheme}
-                session={tab}
-              />
-            ))
-          ) : restored ? (
-            <div className="terminal-empty">
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无终端会话">
-                <Button type="primary" icon={<PlusOutlined />} onClick={() => openTerminal().catch(reportError)}>
-                  {emptyActionLabel}
-                </Button>
-              </Empty>
-            </div>
-          ) : (
-            <div className="terminal-empty" />
-          )}
+        <div className="terminal-host-layout">
+          {state.tabs.map((tab) => tab.remoteHostId && !tab.exited ? (
+            <TerminalHostOverview
+              key={tab.id}
+              sessionId={tab.id}
+              hostLabel={tab.title}
+              initialView={initialSessionId === tab.id ? tab.monitorView : undefined}
+              visible={visible && tab.id === state.activeSessionId}
+            />
+          ) : null)}
+          <div className="terminal-pane-stack">
+            {hasTabs ? (
+              state.tabs.map((tab) => (
+                <TerminalPane
+                  active={visible && tab.id === state.activeSessionId}
+                  key={tab.id}
+                  onDispose={disposeTerminal}
+                  onReady={registerTerminal}
+                  onResize={resizeTerminal}
+                  onWriteError={reportError}
+                  appearance={appearance}
+                  session={tab}
+                />
+              ))
+            ) : restored ? (
+              <div className="terminal-empty">
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无终端会话">
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => openTerminal().catch(reportError)}>
+                    {emptyActionLabel}
+                  </Button>
+                </Empty>
+              </div>
+            ) : (
+              <div className="terminal-empty" />
+            )}
+          </div>
         </div>
         {showCommandSidebar ? (
           <aside className="terminal-command-sidebar" aria-label="快捷指令">

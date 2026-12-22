@@ -1,3 +1,5 @@
+import type { TerminalHostSession } from './terminal-host-monitor'
+import type { TerminalHostSample, TerminalMonitorView } from '../shared/terminal-host-monitor'
 import { randomUUID } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -37,6 +39,7 @@ export type TerminalDirectCommand = {
 }
 
 export type TerminalCreateInput = {
+  remoteHostId?: string
   cwd?: string
   title?: string
   reuseKey?: string
@@ -48,6 +51,8 @@ export type TerminalCreateInput = {
 }
 
 export type TerminalSession = {
+  monitorView?: TerminalMonitorView
+  remoteHostId?: string
   id: string
   title: string
   cwd: string
@@ -76,6 +81,7 @@ export type TerminalExitEvent = {
 }
 
 type TerminalServiceOptions = {
+  prepareHost?: (hostId: string) => TerminalHostSession
   env?: NodeJS.ProcessEnv
   homeDirectory?: string
   idFactory?: () => string
@@ -87,6 +93,7 @@ type TerminalServiceOptions = {
 }
 
 type TerminalRecord = {
+  host?: TerminalHostSession
   pty: TerminalPtyLike
   session: TerminalSession
   disposables: TerminalPtyDisposable[]
@@ -202,6 +209,7 @@ export function mapTerminalPtyError(error: unknown): Error {
 }
 
 export class TerminalService {
+  private readonly prepareHost?: TerminalServiceOptions['prepareHost']
   private readonly env: NodeJS.ProcessEnv
   private readonly homeDirectory: string
   private readonly idFactory: () => string
@@ -214,6 +222,7 @@ export class TerminalService {
   private readonly sessions = new Map<string, TerminalRecord>()
 
   constructor(options: TerminalServiceOptions = {}) {
+    this.prepareHost = options.prepareHost
     this.env = options.env ?? process.env
     this.homeDirectory = options.homeDirectory ?? homedir()
     this.idFactory = options.idFactory ?? randomUUID
@@ -226,7 +235,13 @@ export class TerminalService {
 
   create(input: TerminalCreateInput = {}): TerminalSession {
     const cwd = normalizeTerminalCwd(input.cwd, this.homeDirectory)
-    const reuseKey = input.reuseKey?.trim() || undefined
+    if (input.remoteHostId !== undefined && (typeof input.remoteHostId !== 'string' || !input.remoteHostId.trim())) {
+      throw new Error('远程主机标识无效')
+    }
+    if (input.title !== undefined && typeof input.title !== 'string') throw new Error('终端标题无效')
+    const remoteHostId = input.remoteHostId?.trim()
+    const reuseKey = remoteHostId ? 'terminal-remote:' + remoteHostId : input.reuseKey?.trim() || undefined
+    if (reuseKey?.startsWith('terminal-remote:') && !remoteHostId) throw new Error('请从远程连接选择主机')
     const existingSessionId = reuseKey ? this.reuseIndex.get(reuseKey) : undefined
     const existing = existingSessionId ? this.sessions.get(existingSessionId) : undefined
 
@@ -242,8 +257,10 @@ export class TerminalService {
       this.sessions.delete(existingSessionId)
     }
 
-    const terminalEnv = { ...this.env, ...input.env }
-    const directCommand = normalizeDirectCommand(input.directCommand)
+    const host = remoteHostId ? this.prepareHost?.(remoteHostId) : undefined
+    if (remoteHostId && !host) throw new Error('远程连接不存在')
+    const terminalEnv = { ...this.env, ...(host ? {} : input.env), TERM: 'xterm-256color', COLORTERM: 'truecolor' }
+    const directCommand = host?.command ?? normalizeDirectCommand(input.directCommand)
     const shell = directCommand?.file ?? resolveTerminalShell({ env: terminalEnv, platform: this.platform })
     const shellArgs = directCommand ? directCommand.args : getTerminalShellArgs(this.platform)
     const id = this.idFactory()
@@ -260,6 +277,7 @@ export class TerminalService {
         rows
       })
     } catch (error) {
+      host?.dispose()
       throw mapTerminalPtyError(error)
     }
     const session: TerminalSession = {
@@ -272,12 +290,14 @@ export class TerminalService {
       title: input.title?.trim() || cwd.split(/[\\/]/).filter(Boolean).pop() || cwd
     }
 
+    if (remoteHostId) session.remoteHostId = remoteHostId
     if (reuseKey) {
       session.reuseKey = reuseKey
       this.reuseIndex.set(reuseKey, id)
     }
 
     const record: TerminalRecord = {
+      host,
       pty,
       session,
       disposables: [],
@@ -299,6 +319,9 @@ export class TerminalService {
           return
         }
 
+        current.host?.dispose()
+        current.host = undefined
+        delete current.session.monitorView
         current.session = {
           ...current.session,
           exited: true,
@@ -340,6 +363,7 @@ export class TerminalService {
   close(sessionId: string): void {
     const record = this.getRecord(sessionId)
 
+    record.host?.dispose()
     for (const disposable of record.disposables) {
       disposable.dispose()
     }
@@ -355,6 +379,19 @@ export class TerminalService {
     }
 
     this.sessions.delete(sessionId)
+  }
+
+  setMonitorView(sessionId: string, view: TerminalMonitorView | undefined): void {
+    const record = this.sessions.get(sessionId)
+    if (!record?.host) return
+    if (view === 'summary' || view === 'details') record.session.monitorView = view
+    else delete record.session.monitorView
+  }
+
+  async sampleHost(sessionId: string): Promise<TerminalHostSample> {
+    const { host } = this.getRecord(sessionId)
+    if (!host) throw new Error('当前会话未连接远程主机')
+    return host.sample()
   }
 
   getSession(sessionId: string): TerminalSession {

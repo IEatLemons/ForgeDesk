@@ -194,6 +194,7 @@ type GitCommandResult = {
 }
 
 type TerminalCreateInput = {
+  remoteHostId?: string
   cwd?: string
   title?: string
   reuseKey?: string
@@ -329,6 +330,7 @@ type CliEnvironmentRepairResult = {
 }
 
 type TerminalSession = {
+  remoteHostId?: string
   id: string
   title: string
   cwd: string
@@ -3247,6 +3249,14 @@ interface Window {
     saveTerminalRemoteHost: (input: TerminalRemoteHostInput) => Promise<TerminalRemoteHostRecord>
     deleteTerminalRemoteHost: (hostId: string) => Promise<TerminalRemoteHostRecord[]>
     getTerminalRemoteSshCommand: (hostId: string) => Promise<string>
+    openTerminalWindow: (selection: import('../../shared/terminal-window').TerminalWindowSelection) => Promise<boolean>
+    presentTerminalWindow: (request?: import('../../shared/terminal-window').TerminalOpenRequest) => Promise<boolean>
+    isTerminalDetached: () => Promise<boolean>
+    updateTerminalSelection: (selection: import('../../shared/terminal-window').TerminalWindowSelection) => void
+    onTerminalDocked: (handler: (selection: import('../../shared/terminal-window').TerminalWindowSelection) => void) => () => void
+    onTerminalWindowRequest: (handler: (request: import('../../shared/terminal-window').TerminalOpenRequest) => void) => () => void
+    setTerminalMonitorView: (id: string, view?: import('../../shared/terminal-host-monitor').TerminalMonitorView) => void
+    sampleTerminalHost: (id: string) => Promise<import('../../shared/terminal-host-monitor').TerminalHostSample>
     listTerminals: () => Promise<TerminalSessionSnapshot[]>
     openTerminal: (input?: TerminalCreateInput) => Promise<TerminalSession>
     writeTerminal: (sessionId: string, data: string) => Promise<void>

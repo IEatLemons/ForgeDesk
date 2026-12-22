@@ -28,8 +28,14 @@ export class TerminalPendingOutput {
     this.snapshots.set(sessionId, output)
   }
 
+  takeSnapshot(sessionId: string): readonly string[] {
+    const history = this.snapshots.get(sessionId) ?? []
+    this.snapshots.delete(sessionId)
+    return history
+  }
+
   take(sessionId: string): string[] {
-    const output = [...(this.snapshots.get(sessionId) ?? [])]
+    const output = [...this.takeSnapshot(sessionId)]
     this.removeSession(sessionId, output)
     return output
   }
