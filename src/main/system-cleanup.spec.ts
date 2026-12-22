@@ -195,6 +195,8 @@ describe('system cleanup', () => {
     await assert.rejects(service.scan({ rootPath: root, minSizeMb: 1 }), /受保护/)
     assert.equal(isCleanupProtected('/System/Library/file'), true)
     assert.equal(isCleanupProtected('C:\\Windows\\file'), true)
+    assert.equal(isCleanupProtected('D:/Users/../Program Files/tool'), true)
+    assert.equal(isCleanupProtected('D:/Downloads/file.zip'), false)
     assert.equal(isCleanupProtected('/Users/example/Downloads/file.zip'), false)
   }))
 

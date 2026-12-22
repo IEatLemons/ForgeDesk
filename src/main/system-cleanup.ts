@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, opendir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import type { SystemCleanupFile, SystemCleanupSnapshot, SystemCleanupStartInput, SystemCleanupTrashInput, SystemCleanupBulkTrashInput, SystemCleanupBulkTrashResult } from '../shared/system-cleanup.js'
 import { identifyCleanupFile, isBulkCleanupCandidate } from '../shared/system-cleanup.js'
 import { compareInstallerVersions, identifyInstaller } from './system-cleanup-installers.js'
@@ -34,7 +34,7 @@ function within(path: string, parent: string): boolean {
 
 // These locations hold credentials, OS files, application bundles, or repository metadata.
 export function isCleanupProtected(path: string, extra: string[] = [], allowBuiltApp = false): boolean {
-  const normalized = resolve(path)
+  const normalized = /^[a-z]:[\\/]/i.test(path) ? win32.resolve(path) : resolve(path)
   const lower = normalized.toLowerCase().replace(/\\/g, '/')
   return extra.some(parent => within(normalized, resolve(parent)))
     || /^\/(system|library|usr|bin|sbin|etc|dev|proc|sys|applications)(\/|$)/i.test(lower)
