@@ -35,12 +35,12 @@ export const GLOBAL_DIRECTORY: { key: WorkspaceArea; label: string; footer: bool
   { key: 'workbench', label: '概览', footer: false },
   { key: 'projects', label: '项目', footer: false },
   { key: 'tasks', label: '任务', footer: false },
-  { key: 'ai', label: 'AI 工作台', footer: false, children: [{ key: 'activity', label: '运行动态' }, { key: 'sessions', label: '会话' }, { key: 'directories', label: '工作目录' }] },
+  { key: 'ai', label: 'AI 工作台', footer: false, children: [{ key: 'codex-projects', label: 'Codex 项目' }, { key: 'activity', label: 'Cursor 运行动态' }, { key: 'directories', label: 'Cursor 工作目录' }] },
   { key: 'resources', label: '共享资源', footer: true, children: [{ key: 'services', label: '服务与部署总览' }, { key: 'data-sources', label: '数据库与存储' }, { key: 'docker', label: '本机容器' }] },
   { key: 'toolbox', label: '工具箱', footer: true, children: TOOL_DIRECTORY }, { key: 'settings', label: '设置', footer: true, children: SETTINGS_DIRECTORY }
 ]
 export const projectPage = (projectId: string, page: ProjectPage = 'overview'): ProjectRoute => ({ scope: 'project', projectId, page })
-export const globalPage = (area: WorkspaceArea, page?: string): GlobalRoute => ({ scope: 'global', area, page: page ?? ({ workbench: 'home', projects: 'list', tasks: 'list', ai: 'activity', resources: 'services', toolbox: 'security', settings: 'appearance' }[area]) })
+export const globalPage = (area: WorkspaceArea, page?: string): GlobalRoute => ({ scope: 'global', area, page: page ?? ({ workbench: 'home', projects: 'list', tasks: 'list', ai: 'codex-projects', resources: 'services', toolbox: 'security', settings: 'appearance' }[area]) })
 export function findDirectory(items: DirectoryItem[], key: string): DirectoryItem | undefined {
   for (const item of items) { if (item.key === key) return item; const child = item.children && findDirectory(item.children, key); if (child) return child }
 }
@@ -92,7 +92,7 @@ export function validRoute(value: unknown): value is AppRoute {
   const area = GLOBAL_DIRECTORY.find(item => item.key === route.area)
   return !!area && (
     area.children
-      ? !!findDirectory(area.children, route.page) || route.area === 'ai' && route.page === 'assistant'
+      ? !!findDirectory(area.children, route.page) || route.area === 'ai' && ['assistant', 'sessions'].includes(route.page)
       : route.page === globalPage(route.area).page || route.area === 'projects' && route.page === 'archived'
   )
 }
@@ -100,6 +100,7 @@ export const workspaceLocationKey = 'forgedesk:workspace-locations:v2'
 export const workspaceLayoutKey = 'forgedesk:workspace-layout:v2'
 
 export function normalizeWorkspaceRoute(route: AppRoute): AppRoute {
+  if (route.scope === 'global' && route.area === 'ai' && route.page === 'sessions') return { ...route, page: 'codex-projects' }
   if (route.scope === 'project' && ['goals', 'milestones', 'versions'].includes(route.page)) return projectPage(route.projectId)
   if (route.scope === 'global' && route.area === 'workbench' && route.page === 'tasks') return { ...route, ...globalPage('tasks') }
   if (route.scope === 'global' && route.area === 'settings' && ['migration', 'legacy-todos', 'legacy-ai', 'repair'].includes(route.page)) return globalPage('tasks')

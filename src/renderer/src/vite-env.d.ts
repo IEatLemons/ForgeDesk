@@ -3109,6 +3109,14 @@ interface Window {
     getAiRuntimeStatus: (verify?: boolean) => Promise<AiRuntimeStatus>
     getCodexRuntimeStatus: (verify?: boolean) => Promise<AiRuntimeStatus>
     getCodexActivitySnapshot: () => Promise<CodexActivitySnapshot>
+    getCodexWorkspace: () => Promise<import('../../shared/codex-workspace').CodexWorkspaceSnapshot>
+    applyCodexWorkspaceAction: (input: import('../../shared/codex-workspace').CodexWorkspaceAction) => Promise<void>
+    getCodexWorkspaceHistory: (threadId: string, cursor: string | null, archived: boolean, afterItemId?: string) => Promise<import('../../shared/codex-workspace').CodexWorkspaceHistory>
+    sendCodexWorkspaceMessage: (input: import('../../shared/codex-workspace').CodexWorkspaceSend) => Promise<string>
+    stopCodexWorkspaceTurn: (threadId: string) => Promise<void>
+    answerCodexWorkspacePrompt: (input: import('../../shared/codex-workspace').CodexWorkspacePromptAnswer) => Promise<void>
+    openCodexWorkspaceNative: (threadId?: string) => Promise<void>
+    onCodexWorkspaceEvent: (listener: (event: import('../../shared/codex-workspace').CodexWorkspaceEvent) => void) => () => void
     listCodexSessions: () => Promise<CodexSessionsSnapshot>
     listCodexModels: () => Promise<import('../../shared/codex-models').CodexModel[]>
     getCodexSession: (sessionId: string) => Promise<CodexSessionDetail>

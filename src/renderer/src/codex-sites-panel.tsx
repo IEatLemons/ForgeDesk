@@ -19,7 +19,8 @@ import { getErrorMessage } from './error-messages'
 type CodexSitesPanelProps = {
   open: boolean
   onClose: () => void
-  selectedSession: CodexSessionSummary | null
+  selectedSession: Pick<CodexSessionSummary, 'id' | 'title' | 'cwd' | 'archived'> | null
+  onSend: (sessionId: string, text: string) => Promise<unknown>
   sessionRunning: boolean
 }
 
@@ -45,7 +46,7 @@ function formatSiteTime(value: string): string {
   return Number.isNaN(date.getTime()) ? '未记录' : date.toLocaleString()
 }
 
-export function CodexSitesPanel({ open, onClose, selectedSession, sessionRunning }: CodexSitesPanelProps): JSX.Element {
+export function CodexSitesPanel({ open, onClose, selectedSession, sessionRunning, onSend }: CodexSitesPanelProps): JSX.Element {
   const [sites, setSites] = useState<CodexSite[]>([])
   const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -130,14 +131,11 @@ export function CodexSitesPanel({ open, onClose, selectedSession, sessionRunning
     try {
       const buildingSite = await window.forgeDesk.updateCodexSite({ id: site.id, linkedSessionId: selectedSession.id, lastError: '', status: 'building' })
       setSites((current) => current.map((item) => item.id === buildingSite.id ? buildingSite : item))
-      await window.forgeDesk.sendCodexSessionMessage({
-        content: [
+      await onSend(selectedSession.id, [
           `请直接在工作目录 ${site.workspacePath} 中创建或完善一个可运行的网站站点「${site.name}」。`,
           site.prompt || '请先检查现有项目结构，再实现一个清晰、响应式、可预览的页面。',
           '请实际修改代码并运行必要的检查，不要只输出方案。完成后说明本地预览命令和入口。'
-        ].join('\n'),
-        sessionId: selectedSession.id
-      })
+      ].join('\n'))
       message.success('已把站点任务交给当前 Codex 会话')
     } catch (error) {
       const failedSite = await window.forgeDesk.updateCodexSite({ id: site.id, lastError: getErrorMessage(error, 'Codex 构建站点失败'), status: 'error' }).catch(() => null)

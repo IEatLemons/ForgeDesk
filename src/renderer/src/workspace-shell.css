@@ -10,7 +10,6 @@ body:has(.workspace-production-root) .ant-drawer { top:46px;bottom:var(--app-sta
 .workspace-overview > .ant-card > .ant-card-body { padding:24px; }
 .workspace-overview > .workspace-stat-grid .ant-card-body { padding:16px; }
 .workspace-content .progress-controlled-tabs > .ant-tabs-nav { display:none; }
-.workspace-content .codex-session-shell.is-embedded { height:calc(100dvh - 230px);min-height:500px; }
 .workspace-sidebar { width:200px;flex-shrink:0;border-right:1px solid var(--app-border);background:var(--subtle-bg-strong); }
 .workspace-sidebar-inner { display:flex;flex-direction:column;height:100%;min-height:0; }
 .workspace-brand { display:flex;gap:10px;align-items:center;padding:12px 16px;font-size:14px; }

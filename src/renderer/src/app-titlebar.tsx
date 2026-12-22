@@ -367,8 +367,8 @@ export function CodexStatusControl({
   onOpenForgeProject
 }: {
   placement: 'top' | 'bottom'
-  onOpenCodex: () => void
-  onOpenCodexMonitor: () => void
+  onOpenCodex: (sessionId?: string) => void
+  onOpenCodexMonitor: (alert?: CodexUncommittedAlert) => void
   onOpenForgeProject: (projectId: string) => void
 }): JSX.Element | null {
   const [codexActivity, setCodexActivity] = useState<CodexSessionsSnapshot | null>(null)
@@ -396,9 +396,9 @@ export function CodexStatusControl({
     '--codex-progress': `${quotaProgress.percent ?? 0}%`
   } as CSSProperties
 
-  const openCodexWorkspace = (): void => {
+  const openCodexWorkspace = (sessionId?: string): void => {
     setCodexPopoverOpen(false)
-    onOpenCodex()
+    onOpenCodex(sessionId)
   }
 
   const openCodexMonitor = (): void => {
@@ -426,11 +426,11 @@ export function CodexStatusControl({
 
   function openCodexAlert(alert: CodexUncommittedAlert): void {
     setCodexPopoverOpen(false)
-    if (alert.projectId) {
+    if (alert.providerId === 'cursor' && alert.projectId) {
       onOpenForgeProject(alert.projectId)
       return
     }
-    onOpenCodexMonitor()
+    onOpenCodexMonitor(alert)
   }
 
   async function loadCodexActivity(): Promise<void> {
@@ -593,7 +593,7 @@ export function CodexStatusControl({
               <div className="app-titlebar-codex-login">
                 <strong>请先登录 Codex</strong>
                 <span>{codexRuntime?.message || '当前没有可用的 Codex 账号，登录后才能读取周配额。'}</span>
-                <button type="button" onClick={openCodexWorkspace}>去 AI 工具</button>
+                <button type="button" onClick={() => openCodexWorkspace()}>去 AI 工具</button>
               </div>
             ) : codexActivity?.available || codexMonitor?.available ? (
               <>
@@ -622,7 +622,7 @@ export function CodexStatusControl({
                 <section className="app-titlebar-codex-popover-section">
                   <div className="app-titlebar-codex-popover-section-title">进行中</div>
                   {runningCodexSessions.length > 0 ? runningCodexSessions.map((session) => (
-                    <button className="app-titlebar-codex-popover-session is-running" key={session.id} type="button" onClick={openCodexWorkspace}>
+                    <button className="app-titlebar-codex-popover-session is-running" key={session.id} type="button" onClick={() => openCodexWorkspace(session.id)}>
                       <span className="app-titlebar-codex-popover-session-title">{session.title}</span>
                       <span className="app-titlebar-codex-popover-session-meta">项目：{codexSessionProject(session)} · {session.preview || '正在处理'}</span>
                     </button>
@@ -637,10 +637,10 @@ export function CodexStatusControl({
                     <div className="app-titlebar-codex-alert-list">
                       {uncommittedCodexAlerts.map((alert) => (
                         <button
-                          aria-label={`${getAlertTitle(alert)}，${alert.projectId ? '进入项目' : '打开 Codex 监控'}`}
+                          aria-label={`${getAlertTitle(alert)}，${alert.providerId === 'cursor' && alert.projectId ? '进入项目' : '查看工作区详情'}`}
                           className={`app-titlebar-codex-popover-session is-alert${alert.projectId ? '' : ' is-unlinked'}`}
                           key={alert.id}
-                          title={alert.projectId ? '进入 ForgeDesk 项目详情' : '该任务未关联 ForgeDesk 项目，将打开 Codex 监控'}
+                          title={alert.providerId === 'cursor' && alert.projectId ? '进入 ForgeDesk 项目详情' : '查看工作区详情'}
                           type="button"
                           onClick={() => openCodexAlert(alert)}
                         >
@@ -660,7 +660,7 @@ export function CodexStatusControl({
             ) : (
               <div className="app-titlebar-codex-popover-error">{codexRuntime?.message || codexActivityError || codexActivity?.error || '尚未读取到本机 Codex 会话'}</div>
             )}
-            <button className="app-titlebar-codex-popover-footer" type="button" onClick={openCodexMonitor}>查看全部 Codex 监控 <span>›</span></button>
+            <button className="app-titlebar-codex-popover-footer" type="button" onClick={openCodexMonitor}>打开 Codex 项目 <span>›</span></button>
           </div>
         ) : null}
       </div>
@@ -680,8 +680,8 @@ export function AppTitleBar({
   appMode: AppMode
   breadcrumbs: string[]
   onAppModeChange: (mode: AppMode) => void
-  onOpenCodex: () => void
-  onOpenCodexMonitor: () => void
+  onOpenCodex: (sessionId?: string) => void
+  onOpenCodexMonitor: (alert?: CodexUncommittedAlert) => void
   onOpenForgeProject: (projectId: string) => void
   showAppModeSwitcher: boolean
   showCodexStatus: boolean

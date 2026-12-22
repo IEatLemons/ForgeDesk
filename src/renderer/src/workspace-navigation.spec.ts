@@ -23,6 +23,15 @@ describe('production workspace navigation', () => {
     assert.ok(validRoute({...projectPage('p','tasks'),taskSummaryFilter:'urgent'}))
     assert.equal(validRoute({...projectPage('p','tasks'),taskSummaryFilter:'unknown'}),false)
   })
+  it('routes the AI workbench and previous session links to the native Codex directory', () => {
+    const codex = globalPage('ai', 'codex-projects')
+    assert.deepEqual(globalPage('ai'), codex)
+    assert.deepEqual(legacyRoute('ai-tools'), codex)
+    assert.deepEqual(normalizeWorkspaceRoute({ ...globalPage('ai', 'sessions'), entityId: 'thread-1', projectFilter: 'p' }), {
+      ...codex, entityId: 'thread-1', projectFilter: 'p'
+    })
+    for (const page of ['activity', 'directories', 'assistant']) assert.ok(validRoute(globalPage('ai', page)))
+  })
   it('preserves object positioning, per-project locations, back/forward and truncates forward history', () => {
     let history = createWorkspaceHistory()
     const task = {...projectPage('p','repositories'), entityId:'repository-1',view:'history'}

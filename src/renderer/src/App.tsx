@@ -224,7 +224,9 @@ import {
 import { createAppTitlebarBreadcrumbs, type AppTitlebarProjectLocation } from './app-titlebar-breadcrumb'
 import { AiChatPanel } from './ai-chat-panel'
 import { AiToolsPanel, type CodexWorkspaceTarget } from './ai-tools-panel'
-import { CodexSessionManagerPanel } from './codex-session-manager-panel'
+import { CodexWorkspacePanel } from './codex-workspace-panel'
+import { CursorWorkspacePanel } from './cursor-workspace-panel'
+import type { CodexUncommittedAlert } from './data'
 import { CodexProjectBindingSettings } from './codex-project-binding-settings'
 import { CodexWorkPanel } from './codex-work-panel'
 import { DataSourcePanel } from './data-source-panel'
@@ -1463,8 +1465,8 @@ function AppStatusBar({
   onOpenSystemMonitor: () => void
   onOpenProjectGitTasks: () => void
   onAppModeChange: (mode: AppMode) => void
-  onOpenCodex: () => void
-  onOpenCodexMonitor: () => void
+  onOpenCodex: (sessionId?: string) => void
+  onOpenCodexMonitor: (alert?: CodexUncommittedAlert) => void
   onOpenForgeProject: (projectId: string) => void
 }): JSX.Element {
   const latest = summary.latest
@@ -22702,14 +22704,13 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     open: request => setConfigurationRequest(current => current?.target === request.target && current.projectId === request.projectId && current.repositoryId === request.repositoryId ? current : request)
   }), [])
   const [terminalVisible, setTerminalVisible] = useState(false)
-  const [aiToolFilter, setAiToolFilter] = useState('')
   const [aiShowArchivedProjects, setAiShowArchivedProjects] = useState(false)
   const [aiVisited, setAiVisited] = useState(false)
   const [terminalVisited, setTerminalVisited] = useState(false)
   const lastProjectRoute = useRef<ProjectRoute>()
   const lastAiRoute = useRef<Extract<AppRoute, {scope:'global'}>>(globalPage('ai'))
   if (route.scope === 'project') lastProjectRoute.current = route
-  if (route.scope === 'global' && route.area === 'ai') lastAiRoute.current = route
+  if (route.scope === 'global' && route.area === 'ai' && route.page !== 'assistant') lastAiRoute.current = route
   function setActiveKey(key: AppActiveKey): void {
     setLegacyActiveKey(key === 'overview' ? 'projects' : key)
     if (modernLayout) {
@@ -22722,7 +22723,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     if (route.scope === 'global' && route.area === 'ai') setAiVisited(true)
     if (route.scope === 'project' && !loadingWorkspace && !projects.some(project => project.id === route.projectId)) { message.warning('项目不存在，已返回项目列表'); navigation.go(globalPage('projects')) }
     if(route.scope==='global'&&route.projectFilter&&!loadingWorkspace&&!projects.some(project=>project.id===route.projectFilter)){message.warning('筛选项目已失效，已返回全部项目');navigation.go({...route,projectFilter:undefined,entityId:undefined})}
-    if (route.scope === 'global' && route.area === 'ai' && route.projectFilter && !aiShowArchivedProjects && projects.some((project) => project.id === route.projectFilter && project.archivedAt)) navigation.go({ ...route, projectFilter: undefined, entityId: undefined })
+    if (route.scope === 'global' && route.area === 'ai' && ['activity', 'directories'].includes(route.page) && route.projectFilter && !aiShowArchivedProjects && projects.some((project) => project.id === route.projectFilter && project.archivedAt)) navigation.go({ ...route, projectFilter: undefined, entityId: undefined })
   }, [route, loadingWorkspace, projects, aiShowArchivedProjects])
   useEffect(()=>{
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -22846,13 +22847,8 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
 
   useEffect(() => {
     if (!window.forgeDesk) return undefined
-    return window.forgeDesk.onCodexMonitorFocus((alert) => {
-      if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
-      codexWorkspaceRequestIdRef.current += 1
-      setCodexWorkspaceTarget({ focusAlert: alert, id: codexWorkspaceRequestIdRef.current, tab: 'projects' })
-      setActiveKey('ai-tools')
-    })
-  }, [appMode])
+    return window.forgeDesk.onCodexMonitorFocus(openCodexMonitor)
+  }, [appMode, modernLayout, navigation.go])
 
   useEffect(() => {
     let cancelled = false
@@ -23146,23 +23142,29 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     setChromePreferences(writeStoredAppChromePreferences(nextPreferences))
   }
 
-  function openCodex(): void {
+  function openCodex(sessionId?: string): void {
     codexWorkspaceRequestIdRef.current += 1
-    setCodexWorkspaceTarget({ id: codexWorkspaceRequestIdRef.current, tab: 'projects' })
-    setActiveKey('ai-tools')
+    setCodexWorkspaceTarget({ id: codexWorkspaceRequestIdRef.current, tab: 'projects', focusSessionId: sessionId })
+    if (modernLayout) navigation.go({ ...globalPage('ai', 'codex-projects'), entityId: sessionId })
+    else setActiveKey('ai-tools')
   }
 
-  function openCodexMonitor(): void {
+  function openCodexMonitor(alert?: CodexUncommittedAlert): void {
     if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
-    openCodex()
+    if (!alert) {
+      openCodex()
+      return
+    }
+    const cursor = alert.providerId === 'cursor'
+    codexWorkspaceRequestIdRef.current += 1
+    setCodexWorkspaceTarget({ focusAlert: alert, id: codexWorkspaceRequestIdRef.current, tab: cursor ? 'cursor' : 'projects' })
+    if (modernLayout) navigation.go({ ...globalPage('ai', cursor ? 'directories' : 'codex-projects') })
+    else setActiveKey('ai-tools')
   }
 
   function openManagedTaskCodexConversation(sessionId: string): void {
     if (appMode === 'simple') setAppMode(writeStoredAppMode('full'))
-    codexWorkspaceRequestIdRef.current += 1
-    setCodexWorkspaceTarget({ focusSessionId: sessionId, id: codexWorkspaceRequestIdRef.current, tab: 'projects' })
-    if (modernLayout) navigation.go({...globalPage('ai','sessions'),entityId:sessionId})
-    else setActiveKey('ai-tools')
+    openCodex(sessionId)
   }
 
   function openForgeProjectFromCodex(projectId: string): void {
@@ -23502,6 +23504,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     const projectVisible = route.scope === 'project'
     const currentProjectRoute = route.scope === 'project' ? route : lastProjectRoute.current
     const aiRoute = lastAiRoute.current
+    const cursorView = aiRoute.page === 'activity' || aiRoute.page === 'directories'
     const aiVisible = route.scope === 'global' && route.area === 'ai' && route.page !== 'assistant'
     const backToTools = () => navigation.go(globalPage('toolbox'))
     function renderGlobalPage(): JSX.Element | null {
@@ -23561,9 +23564,32 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
           <div hidden={!isProjects}><ProjectDirectory visible={isProjects} archived={directoryArchived.current} mode={appMode} onNavigate={navigation.go} onCreate={createDirectoryProject} onOpen={navigation.openProject} onArchiveList={openArchiveDirectory} onLogs={openDirectoryLogs} onAction={directoryAction} /></div>
           <div hidden={!projectVisible}><WorkspaceVisibilityProvider value={projectVisible}><ProjectOverview directoryControllerRef={directoryControllerRef} mode={appMode} projectWindow={!!projectWindowId} focusProjectId={currentProjectRoute?.projectId??null} onCreateProject={()=>setCreatingProject(true)} onOpenSettings={()=>openSettingsModule('services')} onOpenAiTools={()=>navigation.go({...globalPage('ai'),projectFilter:currentProjectRoute?.projectId})} onOpenTerminalRequest={openTerminalRequest} resolvedTheme={resolvedTheme} onOpenProjectGitTasks={()=>setProjectGitTaskDrawerOpen(true)} onRefreshProjectGitTasks={refreshProjectGitTaskLogs} onOpenProjectWindow={openProjectWindow} onTitlebarProjectLocationChange={handleTitlebarProjectLocationChange} workspaceNavigation workspaceRoute={currentProjectRoute} workspaceArchived={directoryArchived.current} workspaceVisible={projectVisible} onWorkspaceNavigate={navigation.go} onWorkspaceOpenProject={navigation.openProject} onOpenCodexSession={openManagedTaskCodexConversation} /></WorkspaceVisibilityProvider></div>
           {renderGlobalPage()}
-          {aiVisited || aiVisible ? <div hidden={!aiVisible}><div className="workspace-page-heading"><Typography.Title level={2}>AI 工作台</Typography.Title><Space wrap><Select aria-label="筛选 AI 项目" allowClear placeholder="全部项目" value={aiRoute.projectFilter} style={{minWidth:180}} options={projects.filter(project=>aiShowArchivedProjects||!project.archivedAt).map(project=>({value:project.id,label:project.archivedAt?`${project.name}（已归档）`:project.name}))} onChange={projectFilter=>navigation.go({...aiRoute,projectFilter,entityId:undefined})} /><Checkbox checked={aiShowArchivedProjects} onChange={event=>setAiShowArchivedProjects(event.target.checked)}>显示已归档项目</Checkbox><Select aria-label="筛选 AI 工具" value={aiToolFilter} onChange={setAiToolFilter} options={[{value:'',label:'全部工具'},{value:'codex',label:'Codex'},{value:'cursor',label:'Cursor'}]} /><Button onClick={()=>navigation.go(globalPage('settings','ai-accounts'))}>账号与额度</Button><Button onClick={()=>navigation.go(globalPage('ai','assistant'))}>AI 助手</Button>{navigation.origin?<Button onClick={navigation.returnToOrigin}>返回来源</Button>:null}</Space></div>
-            {aiToolFilter==='cursor'&&aiRoute.page==='sessions'?<Alert type="info" showIcon message="Cursor 不读取历史会话" description="可在运行动态和工作目录中查看现有 Agent、Git 提醒和项目关联。"/>:null}
-            <CodexSessionManagerPanel embedded workspaceView={aiRoute.page as 'activity'|'sessions'|'directories'} projectFilter={aiRoute.projectFilter} toolFilter={aiToolFilter} showArchivedProjects={aiShowArchivedProjects} focusSessionId={aiRoute.entityId||codexWorkspaceTarget?.focusSessionId} focusAlert={codexWorkspaceTarget?.focusAlert} usesCustomTitleBar={false} onBack={navigation.back} onFocusSessionHandled={()=>setCodexWorkspaceTarget(null)} onOpenForgeProject={navigation.openProject} onOpenDirectoryTerminal={cwd=>openTerminalRequest({cwd,title:cwd.split('/').pop(),reuseKey:`ai:${cwd}`})} />
+          {aiVisited || aiVisible ? <div hidden={!aiVisible}>
+            <div className="workspace-page-heading">
+              <Typography.Title level={2}>AI 工作台</Typography.Title>
+              <Space wrap>
+                <Select aria-label="关联的 ForgeDesk 项目" allowClear placeholder="全部项目" value={aiRoute.projectFilter}
+                  style={{ minWidth: 180 }} options={projects.filter(project => !cursorView || aiShowArchivedProjects || !project.archivedAt).map(project => ({
+                    value: project.id, label: project.archivedAt ? `${project.name}（已归档）` : project.name
+                  }))} onChange={projectFilter => navigation.go({ ...aiRoute, projectFilter, entityId: undefined })} />
+                {cursorView ? <Checkbox checked={aiShowArchivedProjects} onChange={event => setAiShowArchivedProjects(event.target.checked)}>显示已归档项目</Checkbox> : null}
+                <Button onClick={() => navigation.go(globalPage('settings', 'ai-accounts'))}>账号与额度</Button>
+                <Button onClick={() => navigation.go(globalPage('ai', 'assistant'))}>AI 助手</Button>
+                {navigation.origin ? <Button onClick={navigation.returnToOrigin}>返回来源</Button> : null}
+              </Space>
+            </div>
+            <div hidden={cursorView}>
+              <CodexWorkspacePanel visible={aiVisible && !cursorView} projectFilter={aiRoute.projectFilter}
+                focusSessionId={aiRoute.entityId || codexWorkspaceTarget?.focusSessionId}
+                focusAlert={codexWorkspaceTarget?.focusAlert?.providerId === 'cursor' ? undefined : codexWorkspaceTarget?.focusAlert}
+                focusRequestId={codexWorkspaceTarget?.id} onOpenForgeProject={navigation.openProject}
+                onOpenDirectoryTerminal={cwd => openTerminalRequest({ cwd, title: cwd.split('/').pop(), reuseKey: `ai:${cwd}` })} />
+            </div>
+            {cursorView ? <CursorWorkspacePanel visible={aiVisible} view={aiRoute.page === 'activity' ? 'activity' : 'directories'}
+              projectFilter={aiRoute.projectFilter} showArchivedProjects={aiShowArchivedProjects}
+              focusAlert={codexWorkspaceTarget?.focusAlert?.providerId === 'cursor' ? codexWorkspaceTarget.focusAlert : undefined}
+              focusRequestId={codexWorkspaceTarget?.id} onOpenForgeProject={navigation.openProject}
+              onOpenDirectoryTerminal={cwd => openTerminalRequest({ cwd, title: cwd.split('/').pop(), reuseKey: `ai:${cwd}` })} /> : null}
           </div> : null}
         </>}
       </WorkspaceShell>
@@ -23809,6 +23835,8 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
             {!loadingWorkspace && activeKey === 'ai-tools' && (
               <AiToolsPanel
                 codexWorkspaceTarget={codexWorkspaceTarget}
+                onOpenDirectoryTerminal={cwd => openTerminalRequest({ cwd, title: cwd.split('/').pop(), reuseKey: `ai:${cwd}` })}
+                onOpenForgeProject={openForgeProjectFromCodex}
                 onCodexWorkspaceTargetHandled={() => setCodexWorkspaceTarget(null)}
                 projectId={selectedProjectId}
                 projectPath={projects.find((project) => project.id === selectedProjectId)?.workspacePath ?? ''}

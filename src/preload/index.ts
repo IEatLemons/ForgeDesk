@@ -1,3 +1,4 @@
+import type { CodexWorkspaceAction, CodexWorkspaceEvent, CodexWorkspaceHistory, CodexWorkspacePromptAnswer, CodexWorkspaceSend, CodexWorkspaceSnapshot } from '../shared/codex-workspace'
 import type { RailwayOAuthLoginInput } from '../shared/railway-oauth'
 import type { SystemCleanupStartInput, SystemCleanupTrashInput, SystemCleanupBulkTrashInput } from '../shared/system-cleanup'
 import type { CockpitImportInput } from '../shared/cockpit-import'
@@ -309,6 +310,19 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   getAiRuntimeStatus: (verify?: boolean) => ipcRenderer.invoke('settings:ai:status', verify),
   getCodexRuntimeStatus: (verify?: boolean) => ipcRenderer.invoke('codex:runtime:status', verify),
   getCodexActivitySnapshot: () => ipcRenderer.invoke('codex:activity:snapshot'),
+  getCodexWorkspace: (): Promise<CodexWorkspaceSnapshot> => ipcRenderer.invoke('codex:workspace:snapshot'),
+  applyCodexWorkspaceAction: (input: CodexWorkspaceAction): Promise<void> => ipcRenderer.invoke('codex:workspace:action', input),
+  getCodexWorkspaceHistory: (threadId: string, cursor: string | null, archived: boolean, afterItemId?: string): Promise<CodexWorkspaceHistory> =>
+    ipcRenderer.invoke('codex:workspace:history', threadId, cursor, archived, afterItemId),
+  sendCodexWorkspaceMessage: (input: CodexWorkspaceSend): Promise<string> => ipcRenderer.invoke('codex:workspace:send', input),
+  stopCodexWorkspaceTurn: (threadId: string): Promise<void> => ipcRenderer.invoke('codex:workspace:stop', threadId),
+  answerCodexWorkspacePrompt: (input: CodexWorkspacePromptAnswer): Promise<void> => ipcRenderer.invoke('codex:workspace:answer', input),
+  openCodexWorkspaceNative: (threadId?: string): Promise<void> => ipcRenderer.invoke('codex:workspace:open-native', threadId),
+  onCodexWorkspaceEvent: (listener: (event: CodexWorkspaceEvent) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, payload: CodexWorkspaceEvent): void => listener(payload)
+    ipcRenderer.on('codex:workspace:event', wrapped)
+    return () => ipcRenderer.removeListener('codex:workspace:event', wrapped)
+  },
   listCodexSessions: () => ipcRenderer.invoke('codex:sessions:list'),
   listCodexModels: () => ipcRenderer.invoke('codex:models:list'),
   getCodexSession: (sessionId: string) => ipcRenderer.invoke('codex:sessions:get', sessionId),

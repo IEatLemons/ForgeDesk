@@ -8,7 +8,7 @@ export type CodexAppServerErrorCode = 'not-installed' | 'timeout' | 'unauthorize
 export class CodexAppServerError extends Error {
   readonly code: CodexAppServerErrorCode
 
-  constructor(code: CodexAppServerErrorCode, message: string) {
+  constructor(code: CodexAppServerErrorCode, message: string, readonly rpcCode?: number) {
     super(message)
     this.name = 'CodexAppServerError'
     this.code = code
@@ -103,6 +103,8 @@ export type CodexAppServerNotification = {
   method: string
   params: unknown
 }
+
+export type CodexAppServerRequest = CodexAppServerNotification & { id: string | number }
 
 type PendingRequest = {
   resolve: (response: JsonRpcResponse) => void
@@ -245,7 +247,7 @@ function accountFromResponse(value: unknown, requiresOpenaiAuth: unknown): Codex
 function sanitizeRpcError(error: JsonRpcResponse['error']): CodexAppServerError {
   const message = asString(error?.message) || 'Codex App Server 返回了未知错误'
   const unauthorized = /unauthori[sz]ed|auth|login|token|credential|reauth/i.test(message)
-  return new CodexAppServerError(unauthorized ? 'unauthorized' : 'protocol', message)
+  return new CodexAppServerError(unauthorized ? 'unauthorized' : 'protocol', message, error?.code)
 }
 
 export class CodexAppServerClient {
@@ -255,14 +257,28 @@ export class CodexAppServerClient {
   private buffer = ''
   private disposed = false
 
-  constructor(process: ChildProcessWithoutNullStreams, private readonly onNotification?: (notification: CodexAppServerNotification) => void) {
+  constructor(
+    process: ChildProcessWithoutNullStreams,
+    private readonly onNotification?: (notification: CodexAppServerNotification) => void,
+    private readonly onServerRequest?: (request: CodexAppServerRequest) => void,
+    private readonly onClosed?: (error: Error) => void
+  ) {
     this.process = process
     this.process.stdout.setEncoding('utf8')
     this.process.stdout.on('data', (chunk: string) => this.handleData(chunk))
-    this.process.on('error', (error) => this.failAll(new CodexAppServerError('process', error.message)))
-    this.process.on('exit', (code, signal) => {
-      if (!this.disposed) this.failAll(new CodexAppServerError('process', `Codex App Server 已退出（${signal || code || '未知原因'}）`))
-    })
+    const closed = (error: Error): void => {
+      if (this.disposed) return
+      this.disposed = true
+      this.failAll(error)
+      this.onClosed?.(error)
+    }
+    this.process.stdin.on('error', (error) => closed(new CodexAppServerError('process', error.message)))
+    this.process.on('error', (error) => closed(new CodexAppServerError('process', error.message)))
+    this.process.on('exit', (code, signal) => closed(new CodexAppServerError('process', `Codex App Server 已退出（${signal || code || '未知原因'}）`)))
+  }
+
+  get isClosed(): boolean {
+    return this.disposed
   }
 
   private handleData(chunk: string): void {
@@ -280,6 +296,12 @@ export class CodexAppServerClient {
       }
       if (message.id === undefined || message.id === null) {
         if (message.method) this.onNotification?.({ method: message.method, params: message.params })
+        continue
+      }
+      if (message.method) {
+        const request = { id: message.id, method: message.method, params: message.params }
+        if (this.onServerRequest) this.onServerRequest(request)
+        else this.rejectServerRequest(request.id, '此客户端无法处理该请求')
         continue
       }
       const request = this.pending.get(String(message.id))
@@ -324,6 +346,16 @@ export class CodexAppServerClient {
     this.process.stdin.write(`${message}\n`)
   }
 
+  replyToServer(id: string | number, result: unknown): void {
+    if (this.disposed) throw new CodexAppServerError('process', 'Codex App Server 连接已关闭')
+    this.process.stdin.write(`${JSON.stringify({ id, result })}\n`)
+  }
+
+  rejectServerRequest(id: string | number, message: string): void {
+    if (this.disposed) return
+    this.process.stdin.write(`${JSON.stringify({ id, error: { code: -32601, message } })}\n`)
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
@@ -361,11 +393,15 @@ function turnFromResponse(value: unknown): CodexAppServerTurn | null {
  */
 export class CodexAppServerThreadService {
   private client: CodexAppServerClient | null = null
+  private opening: Promise<CodexAppServerClient> | null = null
+  private generation = 0
 
   constructor(private readonly input: {
     command: string
     codexHome: string
     onNotification?: (notification: CodexAppServerNotification) => void
+    onServerRequest?: (request: CodexAppServerRequest) => void
+    onClosed?: (error: Error) => void
     spawnProcess?: CodexAppServerSpawnProcess
   }) {}
 
@@ -437,17 +473,38 @@ export class CodexAppServerThreadService {
   }
 
   async dispose(): Promise<void> {
+    this.generation += 1
     this.client?.dispose()
     this.client = null
+    this.opening = null
   }
 
-  private async request(method: string, params?: unknown): Promise<unknown> {
+  replyToServer(id: string | number, result: unknown): void {
+    if (!this.client) throw new CodexAppServerError('process', 'Codex App Server 连接已关闭')
+    this.client.replyToServer(id, result)
+  }
+
+  rejectServerRequest(id: string | number, message: string): void {
+    this.client?.rejectServerRequest(id, message)
+  }
+
+  async request(method: string, params?: unknown): Promise<unknown> {
     const client = await this.ready()
     return client.request(method, params)
   }
 
-  private async ready(): Promise<CodexAppServerClient> {
-    if (this.client) return this.client
+  private ready(): Promise<CodexAppServerClient> {
+    if (this.client && !this.client.isClosed) return Promise.resolve(this.client)
+    if (this.opening) return this.opening
+    const generation = this.generation
+    const opening = this.connect(generation).finally(() => {
+      if (this.opening === opening) this.opening = null
+    })
+    this.opening = opening
+    return opening
+  }
+
+  private async connect(generation: number): Promise<CodexAppServerClient> {
     if (!this.input.command) throw new CodexAppServerError('not-installed', '未检测到可用的 Codex App Server 命令')
     const spawnImpl = this.input.spawnProcess || defaultSpawnProcess
     let child: ChildProcessWithoutNullStreams
@@ -460,11 +517,17 @@ export class CodexAppServerThreadService {
     } catch (error) {
       throw new CodexAppServerError('process', error instanceof Error ? error.message : String(error))
     }
-    const client = new CodexAppServerClient(child, this.input.onNotification)
+    child.stderr.resume()
+    const client = new CodexAppServerClient(child, this.input.onNotification, this.input.onServerRequest, (error) => {
+      if (this.client !== client) return
+      this.client = null
+      this.input.onClosed?.(error)
+    })
     try {
       await client.request('initialize', { clientInfo: { name: 'forgedesk', title: 'ForgeDesk', version: '1.1.1' }, capabilities: { experimentalApi: true } })
-      client.notify('initialized', {})
+      if (client.isClosed || generation !== this.generation) throw new CodexAppServerError('process', 'Codex App Server 连接已关闭')
       this.client = client
+      client.notify('initialized', {})
       return client
     } catch (error) {
       client.dispose()

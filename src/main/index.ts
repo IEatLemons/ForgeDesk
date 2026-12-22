@@ -87,6 +87,8 @@ import {
 } from './ai-project-resource-links'
 import { CodexActivityService, type CodexActivitySnapshot } from './codex-activity'
 import { readCodexAppServerModels } from './codex-app-server'
+import { CodexWorkspaceService, codexWorkspaceId } from './codex-workspace'
+import type { CodexWorkspaceAction, CodexWorkspaceEvent, CodexWorkspacePromptAnswer, CodexWorkspaceSend } from '../shared/codex-workspace'
 import {
   CodexSessionService,
   type CodexSessionEvent,
@@ -999,6 +1001,34 @@ const terminalService = new TerminalService({
   onExit: (event) => sendTerminalEvent('terminal:exit', event),
   ptyFactory: createNodePtyFactory()
 })
+const desktopCodexHome = resolve(process.env.CODEX_HOME?.trim() || join(homedir(), '.codex'))
+let observedCodexRuns = new Set<string>()
+let ownedCodexRuns = new Set<string>()
+const codexWorkspace = new CodexWorkspaceService({
+  codexHome: desktopCodexHome,
+  command: () => findLocalAiCommand('codex-cli', { env: { ...process.env, CODEX_HOME: desktopCodexHome } }),
+  emit: (event: CodexWorkspaceEvent) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('codex:workspace:event', event)
+    }
+  },
+  onOwnedRunChanged: () => {
+    for (const id of ownedCodexRuns) observedCodexRuns.delete(id)
+    ownedCodexRuns = new Set(codexWorkspace.runningThreadIds)
+    void refreshCodexProjectMonitor().catch(error => console.warn('Codex workspace status refresh skipped', error))
+  },
+  isExternallyRunning: id => observedCodexRuns.has(id),
+  forgeProjectForRoots: roots => {
+    const links = listAiProjectResourceLinks(getDatabase(), { providerId: 'codex' })
+    const projects = listCodexMonitorProjects()
+    for (const root of roots) {
+      const link = links.find(item => item.resourceKey === codexProjectKey(root))
+      const projectId = link ? link.projectId : findAutomaticCodexProjectId(root, projects)
+      if (projectId) return projectId
+    }
+    return null
+  }
+})
 const codexTaskService = new CodexTaskService({
   db: () => getDatabase(),
   emit: (event) => sendCodexTaskEvent(event),
@@ -1037,6 +1067,7 @@ async function refreshCodexProjectMonitor(emit = true): Promise<CodexProjectMoni
   if (codexMonitorRefreshPromise) return codexMonitorRefreshPromise
   codexMonitorRefreshPromise = Promise.all([codexProjectMonitorService.snapshot(), cursorMonitorService.snapshot()])
     .then(([snapshot, cursor]) => {
+      observedCodexRuns = new Set(snapshot.sessions.filter(session => session.status === 'running' && !ownedCodexRuns.has(session.id)).map(session => session.id))
       const merged = { ...snapshot, cursor, alerts: [...snapshot.alerts, ...cursor.alerts], uncommitted: snapshot.uncommitted + cursor.uncommitted, running: snapshot.running + cursor.running, unlinked: snapshot.unlinked + cursor.unlinked }
       if (emit) sendCodexProjectMonitorEvent(merged)
       return merged
@@ -8418,6 +8449,23 @@ const taskWorkspace = registerTaskWorkspace(getDatabase, () =>
 
 ipcMain.handle('codex:activity:snapshot', async (): Promise<CodexActivitySnapshot> => codexActivityService.snapshot())
 
+ipcMain.handle('codex:workspace:snapshot', () => codexWorkspace.snapshot())
+ipcMain.handle('codex:workspace:action', (_event, input: CodexWorkspaceAction) => codexWorkspace.action(input))
+ipcMain.handle('codex:workspace:history', (_event, threadId: string, cursor: string | null, archived: boolean, afterItemId?: string) => codexWorkspace.history(threadId, cursor, archived, afterItemId))
+ipcMain.handle('codex:workspace:send', (_event, input: CodexWorkspaceSend) => codexWorkspace.send(input))
+ipcMain.handle('codex:workspace:stop', (_event, threadId: string) => codexWorkspace.stop(threadId))
+ipcMain.handle('codex:workspace:answer', (_event, input: CodexWorkspacePromptAnswer) => codexWorkspace.answer(input))
+ipcMain.handle('codex:workspace:open-native', async (_event, threadId?: string) => {
+  if (threadId !== undefined) {
+    await shell.openExternal(`codex://threads/${codexWorkspaceId(threadId)}`)
+    return
+  }
+  const runtime = await detectCodexProvider(app.getPath('userData'))
+  if (!runtime.appPath) throw new Error('未找到 Codex 桌面应用')
+  const error = await shell.openPath(runtime.appPath)
+  if (error) throw new Error(error)
+})
+
 ipcMain.handle('codex:sessions:list', async (): Promise<CodexSessionsSnapshot> => codexSessionService.list())
 
 ipcMain.handle('codex:models:list', async () => {
@@ -9216,6 +9264,7 @@ app.on('before-quit', (event) => {
 })
 
 app.on('will-quit', () => {
+  void codexWorkspace.dispose()
   if (database) getRailwayOAuthManager(database).cancelLogin()
   releaseSingleProcessFileLock?.()
   resourceMonitorService.stop()
