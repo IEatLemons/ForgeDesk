@@ -71,3 +71,58 @@
 .tw-date-calendar-heading{display:flex;align-items:center;gap:12px}.tw-date-calendar-heading>strong{flex:1;font-size:18px}.tw-date-calendar{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}.tw-date-calendar>small{text-align:center;padding:7px;color:#8e98a7}.tw-date-calendar>button{border:0;background:transparent;border-radius:50%;height:36px;cursor:pointer;font-size:15px;color:inherit}.tw-date-calendar>button:hover{background:#eaf0ff;color:#245bff}.tw-date-calendar>.is-selected{background:#245bff!important;color:#fff!important}.tw-date-calendar>.is-between{background:#e6ecff;border-radius:0}.tw-date-calendar>.is-today{outline:1px solid #245bff;color:#245bff}.tw-date-input{border:1px solid #d5dbe5;border-radius:7px;padding:10px;background:transparent;color:inherit;font:inherit}.tw-date-input:focus{outline:1px solid #245bff}
 @media(max-width:1100px){.tw-workspace-header>.ant-input-affix-wrapper{width:180px}.tw-task-table .tw-task-name{width:340px}.tw-toolbar{padding-inline:16px}.tw-widget{grid-column:span 6!important}.tw-widget-layout{grid-column:span 12!important}.tw-workspace-header{padding-inline:20px}.tw-navigation{padding-inline:8px}}
 @media(max-width:700px){.tw-workspace{margin:-16px}.tw-standalone>aside{width:195px}.tw-workspace-header{padding:16px}.tw-workspace-header>.ant-input-affix-wrapper{width:140px}.tw-workspace-header h2{font-size:18px}.tw-dashboard-grid{gap:12px}.tw-widget{grid-column:span 12!important}.tw-widget-palette{width:340px}.tw-widget-palette section>div{grid-template-columns:repeat(4,1fr)}.tw-history>article{grid-template-columns:90px 12px 1fr;gap:8px}.tw-widget-config{grid-template-columns:1fr}.tw-field-form-row{grid-template-columns:1fr}}
+
+.project-task.ant-list-item {
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 12px;
+}
+.project-task > .ant-checkbox-wrapper {
+  margin-block-start: 5px;
+}
+.project-task__body {
+  flex: 1;
+  min-width: 0;
+}
+.project-task__heading,
+.project-task__steps li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.project-task__link.ant-btn {
+  max-width: 100%;
+  height: auto;
+  padding-inline: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.project-task__projects .ant-tag,
+.project-task__state.ant-tag {
+  margin-inline-end: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.project-task__progress {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-block-start: 4px;
+}
+.project-task__progress summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.project-task__steps {
+  display: grid;
+  gap: 4px;
+  padding-inline-start: 16px;
+  margin-block: 4px;
+}
+.project-task__metadata {
+  justify-content: flex-end;
+  max-width: 40%;
+}

@@ -11,7 +11,7 @@ export async function verifyProjectCards(window, directory, requests, ipcCalls) 
   const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms))
   async function until(expression,label) { const deadline=Date.now()+15000; while(Date.now()<deadline) { if(await js(expression).catch(()=>false))return; await delay(90) } throw Error(`Timed out: ${label}`) }
   async function click(selector,label) { await until(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(node=>node.getClientRects().length&&!node.disabled&&node.textContent.replaceAll(' ','').trim()===${JSON.stringify(label.replaceAll(' ',''))})`,`enabled ${label}`); assert.ok(await js(`(()=>{const node=[...document.querySelectorAll(${JSON.stringify(selector)})].find(node=>node.getClientRects().length&&!node.disabled&&node.textContent.replaceAll(' ','').trim()===${JSON.stringify(label.replaceAll(' ',''))});if(!node)return false;node.click();return true})()`),`Missing ${label}`); await delay(150) }
-  async function input(selector,value) { await js(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(node,${JSON.stringify(value)});node.dispatchEvent(new Event('input',{bubbles:true}))})()`); await delay(200) }
+  async function input(selector,value) { await js(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,'value').set.call(node,${JSON.stringify(value)});node.dispatchEvent(new Event('input',{bubbles:true}))})()`); await delay(200) }
   async function reload() { await new Promise(resolve=>{window.webContents.once('did-finish-load',resolve);window.webContents.reload()}); await until(`!!document.querySelector('.project-directory-grid')`,'default project cards') }
   const commonSelectors=['.project-directory-heading','.project-group-filter','.portfolio-overview','.portfolio-view-bar']
   async function commonSnapshot(remember=false) {
@@ -283,7 +283,85 @@ export async function verifyProjectCards(window, directory, requests, ipcCalls) 
   await child.webContents.executeJavaScript(`window.forgeDesk.deleteServiceConnection(${JSON.stringify(connection.id)})`)
   await until(`!document.querySelector(${JSON.stringify(card+' .directory-service')}) && document.querySelector(${JSON.stringify(card)})?.textContent.includes('配置线上服务')`,'cross-window connection removal')
   child.destroy()
-  const report={projectId:project.id,defaultProjects:true,ownerFilters:true,sharedLayout:true,sharedFilters:true,sharedSorting:true,hiddenSelectionSafe:true,developmentCache:true,cardAndList:true,rememberedView:true,taskCounts:true,urgentContext:true,sourceIsolation:true,cacheOnly:true,hiddenPaused:true,staleReplyIsolation:true,productionSeparate:true,serviceContext:true,archivedFilter:true,connectionRemovalBroadcast:true,groupEditor:true,compact,initialRows,unevenRows,expandedRows,terminalLayout,layouts,platformMutations:requests.filter(item=>!['GET','HEAD'].includes(item.method)).length}
+  // Create a shared task and project-specific steps through the real task UI.
+  await invoke('setProjectArchived', { id: designProjects[0], archived: false })
+  window.setSize(1120, 900)
+  window.focus()
+  const taskPage = '[aria-label="项目任务列表"]'
+  const titleField = '.ant-modal [id$="-title"]'
+  const sharedTitle = '跨项目地址接入验收'
+  const firstStep = '创建联动平台'
+  const secondStep = '开启钱包地址监控'
+  async function chooseTaskOption(field, label) {
+    const selector = `.ant-modal [id$="-${field}"]`
+    await js(`document.querySelector(${JSON.stringify(selector)}).closest('.ant-select').querySelector('.ant-select-selector').dispatchEvent(new MouseEvent('mousedown',{bubbles:true}))`)
+    await input(selector, label)
+    await click('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content', label)
+    await js(`document.querySelector(${JSON.stringify(titleField)}).focus()`)
+  }
+  async function waitForTaskInDrawer(title) {
+    await until(`[...document.querySelectorAll('.tw-detail textarea[aria-label="任务标题"]')].some(node => node.value === ${JSON.stringify(title)})`, title)
+  }
+  async function closeTaskDrawer() {
+    await js(`document.querySelector('.tw-detail .ant-drawer-close').click()`)
+    await until(`!document.querySelector('.ant-drawer-open .tw-detail, .tw-detail.ant-drawer-open') &&
+      ![...document.querySelectorAll('.tw-detail')].some(node => node.closest('.ant-drawer-open'))`, 'task drawer closed')
+  }
+  await click(`${card} .directory-task-metric`, '紧急2')
+  await click(`${taskPage} button`, '全部关联任务')
+  await click(`${taskPage} button`, '新建任务')
+  await until(`!!document.querySelector(${JSON.stringify(titleField)})`, 'task creation form')
+  await input(titleField, sharedTitle)
+  await chooseTaskOption('projects', other.name)
+  await chooseTaskOption('projects', '视觉验收 QA-design-1')
+  await input('.ant-modal [id$="-description"]', '<公开地址>\n核验同步')
+  await click('.ant-modal-footer button', '创建任务')
+  await waitForTaskInDrawer(sharedTitle)
+  const savedTask = (await invoke('getTaskWorkspace')).tasks.find(item => item.title === sharedTitle)
+  assert.deepEqual(savedTask.projectIds, [project.id, other.id, designProjects[0]])
+  assert.equal(savedTask.description, '<p>&lt;公开地址&gt;<br>核验同步</p>')
+
+  await click('.tw-detail button', '添加子任务')
+  await input(titleField, firstStep)
+  await chooseTaskOption('projects', longName)
+  await chooseTaskOption('projects', '视觉验收 QA-design-1')
+  await click('.ant-modal-footer button', '创建任务')
+  await until(`document.querySelector('.tw-subtasks')?.textContent.includes(${JSON.stringify(firstStep)})`, firstStep)
+  await click('.tw-detail button', '添加子任务')
+  await input(titleField, secondStep)
+  await chooseTaskOption('projects', longName)
+  await chooseTaskOption('projects', other.name)
+  await chooseTaskOption('predecessors', firstStep)
+  await click('.ant-modal-footer button', '创建任务')
+  await until(`document.querySelector('.tw-subtasks')?.textContent.includes(${JSON.stringify(secondStep)})`, secondStep)
+  const savedChildren = (await invoke('getTaskWorkspace')).tasks.filter(item => item.parentId === savedTask.id)
+  assert.deepEqual(savedChildren.map(item => item.projectIds), [[other.id], [designProjects[0]]])
+  assert.deepEqual(savedChildren[1].dependencyIds, [savedChildren[0].id])
+  await closeTaskDrawer()
+
+  const sharedRow = `[...document.querySelectorAll('.project-task')].find(node => node.querySelector('.project-task__heading')?.textContent.includes(${JSON.stringify(sharedTitle)}))`
+  await until(`(${sharedRow})?.textContent.includes('子任务 0/2 已完成') && (${sharedRow})?.textContent.includes('下一步：创建联动平台')`, 'shared task progress')
+  await js(`(${sharedRow}).querySelector('summary').click()`)
+  assert.ok(await js(`(${sharedRow}).querySelector('details[open]').textContent.includes('等待 创建联动平台')`))
+  await click(`${taskPage} .project-task__progress button`, `下一步：${firstStep}`)
+  await waitForTaskInDrawer(firstStep)
+  await click('.tw-detail button', '完成任务')
+  await until(`document.querySelector('.tw-complete-button')?.textContent.includes('重新打开')`, 'first step completed')
+  await closeTaskDrawer()
+  await until(`(${sharedRow})?.textContent.includes('子任务 1/2 已完成') && (${sharedRow})?.textContent.includes('下一步：开启钱包地址监控')`, 'next step becomes available')
+  window.setSize(760, 800)
+  await delay(250)
+  assert.ok(await js(`(() => {
+    const row = ${sharedRow};
+    return row && row.scrollWidth <= row.clientWidth + 1;
+  })()`), 'shared progress fits the narrow project page')
+  await writeFile(join(directory, 'cross-project-tasks.png'), (await window.capturePage()).toPNG())
+  await click(`${taskPage} .project-task__heading button`, sharedTitle)
+  await waitForTaskInDrawer(sharedTitle)
+  await click('.tw-detail .tw-detail-line button', other.name)
+  await until(`(${sharedRow})?.textContent.includes('下一步：开启钱包地址监控') &&
+    [...document.querySelectorAll('.project-task__heading button')].some(node => node.textContent.trim() === ${JSON.stringify(firstStep)})`, 'shared progress through the other project')
+  const report={projectId:project.id,defaultProjects:true,ownerFilters:true,sharedLayout:true,sharedFilters:true,sharedSorting:true,hiddenSelectionSafe:true,developmentCache:true,cardAndList:true,rememberedView:true,taskCounts:true,urgentContext:true,sourceIsolation:true,cacheOnly:true,hiddenPaused:true,staleReplyIsolation:true,productionSeparate:true,serviceContext:true,archivedFilter:true,connectionRemovalBroadcast:true,groupEditor:true,crossProjectTasks:true,compact,initialRows,unevenRows,expandedRows,terminalLayout,layouts,platformMutations:requests.filter(item=>!['GET','HEAD'].includes(item.method)).length}
   await writeFile(join(directory,'project-cards-report.json'),JSON.stringify(report,null,2))
   console.log('PROJECT_CARDS_QA_REPORT '+JSON.stringify(report))
 }
