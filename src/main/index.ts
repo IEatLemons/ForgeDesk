@@ -23,6 +23,7 @@ import { removeUnavailableRepositoryRecord } from './repository-records'
 import { ProjectRuntimeService } from './project-runtime'
 import { AsyncReadCache } from './async-read-cache'
 import { getRepositoryIndexLockIssue } from './git-index-lock'
+import { RendererMemoryDiagnostics } from './renderer-memory-diagnostics'
 import { requestCommitMessageSuggestion, type CommitMessageSuggestion } from './ai-commit-message-assistant'
 import { requestConflictResolutionSuggestion, type ConflictResolutionSuggestion } from './ai-conflict-assistant'
 import { requestReleaseSuggestion, type ReleaseSuggestion } from './ai-release-assistant'
@@ -300,6 +301,7 @@ import {
   type DeploymentApprovalHistory
 } from './deployment-approvals'
 import { parseControlledGitCommand, validateRepositoryRemoteName } from './git-controls'
+import { runGitPushWithRetry } from './git-push-retry'
 import {
   deleteGithubToken,
   getGithubTokenSecret,
@@ -1078,6 +1080,7 @@ let appQuitCleanupInProgress = false
 const confirmedWindowCloseIds = new Set<number>()
 let menuBarManagerService: MenuBarManagerService | null = null
 const resourceMonitorService = new ResourceMonitorService(() => getDatabase(), () => collectLightweightResourceSnapshot())
+let rendererMemoryDiagnostics: RendererMemoryDiagnostics | undefined
 let storageGovernanceTimer: NodeJS.Timeout | null = null
 
 function getPrimaryWindow(): BrowserWindow | null {
@@ -4601,29 +4604,48 @@ async function assertLocalPushSourceBranch(repository: RepositoryRecord, input: 
   }
 }
 
+async function runRepositoryPushOperations(
+  localPath: string,
+  operationArgs: string[][],
+  options: GitExecutionOptions
+): Promise<GitCommandResult[]> {
+  const isCancelled = () => isGitOperationCancelled(options.operationId)
+  const results: GitCommandResult[] = []
+
+  for (const args of operationArgs) {
+    if (isCancelled()) throw new Error('Git 操作已终止')
+
+    results.push(await runGitPushWithRetry({
+      push: () => {
+        if (isCancelled()) throw new Error('Git 操作已终止')
+        return runGitInPathResult(localPath, args, options)
+      },
+      readState: async () => {
+        if (args.slice(2).some((arg) => arg.startsWith('+'))) return null
+
+        const [refs, urls] = await Promise.all([
+          runGitInPathResult(localPath, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/tags'], options),
+          runGitInPathResult(localPath, ['remote', 'get-url', '--push', '--all', '--', args[1]], options)
+        ])
+        return refs.ok && urls.ok && urls.stdout ? JSON.stringify([refs.stdout, urls.stdout]) : null
+      },
+      isCancelled,
+      wait: delay
+    }))
+  }
+
+  if (isCancelled()) throw new Error('Git 操作已终止')
+
+  return results
+}
+
 async function pushRepositoryChanges(repositoryId: string, input: GitPushInput, operationId?: string): Promise<GitOperationResult> {
   return withSavedSshPassphrases(async (env) => {
     const operationArgs = buildGitPushOperationArgs(input)
     const repository = getRepositoryOrThrow(repositoryId)
     await assertLocalPushSourceBranch(repository, input)
 
-    if (operationArgs.length === 1) {
-      return runRepositoryWriteOperation(repositoryId, operationArgs[0], { env, operationId })
-    }
-
-    const results = []
-
-    for (const args of operationArgs) {
-      if (isGitOperationCancelled(operationId)) {
-        throw new Error('Git 操作已终止')
-      }
-
-      results.push(await runGitInPathResult(repository.localPath, args, { env, operationId }))
-    }
-
-    if (isGitOperationCancelled(operationId)) {
-      throw new Error('Git 操作已终止')
-    }
+    const results = await runRepositoryPushOperations(repository.localPath, operationArgs, { env, operationId })
 
     const rescannedRepository = await rescanRepositoryRecord(repository)
     const status = await getRepositoryWorkspaceStatus(repositoryId)
@@ -4652,19 +4674,7 @@ async function pushRepositoryTaskChanges(repositoryId: string, input: GitPushInp
     const repository = getRepositoryOrThrow(repositoryId)
     const operationArgs = buildGitPushOperationArgs(input)
     await assertLocalPushSourceBranch(repository, input)
-    const results: GitCommandResult[] = []
-
-    for (const args of operationArgs) {
-      if (isGitOperationCancelled(operationId)) {
-        throw new Error('Git 操作已终止')
-      }
-
-      results.push(await runGitInPathResult(repository.localPath, args, { env, operationId }))
-    }
-
-    if (isGitOperationCancelled(operationId)) {
-      throw new Error('Git 操作已终止')
-    }
+    const results = await runRepositoryPushOperations(repository.localPath, operationArgs, { env, operationId })
 
     const failedResult = results.find((result) => !result.ok)
     const operationResults = results.map((result) => ({
@@ -9255,6 +9265,14 @@ app.whenReady().then(async () => {
   startAiMonitorScheduler()
   startServiceMonitorScheduler()
   resourceMonitorService.start()
+  if (process.platform === 'darwin') {
+    rendererMemoryDiagnostics = new RendererMemoryDiagnostics({
+      directory: join(app.getPath('userData'), 'renderer-memory-diagnostics'),
+      getRenderers: () => BrowserWindow.getAllWindows().map((window) => window.webContents),
+      getMetrics: () => app.getAppMetrics()
+    })
+    rendererMemoryDiagnostics.start()
+  }
   startStorageGovernanceScheduler()
   const monitorSettings = getDatabase().prepare('SELECT login_start_enabled FROM system_monitor_settings WHERE id = 1').get() as { login_start_enabled?: number }
   if (app.isPackaged && Number(monitorSettings.login_start_enabled) === 1) {
@@ -9285,6 +9303,7 @@ app.on('will-quit', () => {
   mobileAccess.setAvailable(false)
   if (database) getRailwayOAuthManager(database).cancelLogin()
   releaseSingleProcessFileLock?.()
+  rendererMemoryDiagnostics?.stop()
   resourceMonitorService.stop()
   if (storageGovernanceTimer) clearInterval(storageGovernanceTimer)
 })

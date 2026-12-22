@@ -17,6 +17,7 @@ import { getErrorMessage as getNormalizedErrorMessage } from './error-messages'
 import type { ResolvedTheme } from './app-theme'
 import type { ProjectTerminalCommandRecord, TerminalCreateInput, TerminalSessionSnapshot } from './data'
 import type { TerminalOpenRequest } from './terminal-panel-events'
+import { TerminalPendingOutput } from './terminal-pending-output'
 import {
   closeTerminalTab,
   createTerminalPanelState,
@@ -279,7 +280,7 @@ export function TerminalWorkspace({
   const [commandForm] = Form.useForm<TerminalCommandForm>()
   const handledOpenRequestKeyRef = useRef<string | null>(null)
   const latestOpenRequestRef = useRef<TerminalOpenRequest | null>(openRequest ?? null)
-  const pendingOutputRef = useRef(new Map<string, string[]>())
+  const [pendingOutput] = useState(() => new TerminalPendingOutput())
   const terminalHandlesRef = useRef(new Map<string, TerminalHandle>())
   const activeTab = useMemo(() => getActiveTerminalTab(state), [state])
 
@@ -293,20 +294,16 @@ export function TerminalWorkspace({
 
   const disposeTerminal = useCallback((sessionId: string) => {
     terminalHandlesRef.current.delete(sessionId)
-    pendingOutputRef.current.delete(sessionId)
-  }, [])
+    pendingOutput.discard(sessionId)
+  }, [pendingOutput])
 
   const registerTerminal = useCallback((sessionId: string, handle: TerminalHandle) => {
     terminalHandlesRef.current.set(sessionId, handle)
 
-    const pendingOutput = pendingOutputRef.current.get(sessionId)
-    if (pendingOutput) {
-      for (const chunk of pendingOutput) {
-        handle.terminal.write(chunk)
-      }
-      pendingOutputRef.current.delete(sessionId)
+    for (const chunk of pendingOutput.take(sessionId)) {
+      handle.terminal.write(chunk)
     }
-  }, [])
+  }, [pendingOutput])
 
   const openTerminal = useCallback(
     async (request: TerminalOpenRequest = {}) => {
@@ -370,7 +367,7 @@ export function TerminalWorkspace({
 
       setRestored(false)
       setState(createTerminalPanelState())
-      pendingOutputRef.current.clear()
+      pendingOutput.clear()
 
       try {
         const snapshots = filterRestorableTerminalPanelSessions(await window.forgeDesk.listTerminals(), { defaultCwd, defaultReuseKey })
@@ -384,7 +381,7 @@ export function TerminalWorkspace({
 
           for (const snapshot of snapshots) {
             if (snapshot.output.length > 0) {
-              pendingOutputRef.current.set(snapshot.id, [...snapshot.output])
+              pendingOutput.setSnapshot(snapshot.id, snapshot.output)
             }
           }
           setState(createTerminalPanelStateFromSessions(snapshots.map(toTerminalPanelSession), focusRequest))
@@ -409,7 +406,7 @@ export function TerminalWorkspace({
     return () => {
       cancelled = true
     }
-  }, [autoOpen, defaultCwd, defaultReuseKey, openTerminal, reportError])
+  }, [autoOpen, defaultCwd, defaultReuseKey, openTerminal, pendingOutput, reportError])
 
   useEffect(() => {
     if (!openRequest) {
@@ -443,9 +440,7 @@ export function TerminalWorkspace({
         return
       }
 
-      const pendingOutput = pendingOutputRef.current.get(event.sessionId) ?? []
-      pendingOutput.push(event.data)
-      pendingOutputRef.current.set(event.sessionId, pendingOutput)
+      pendingOutput.append(event.sessionId, event.data)
     })
     const unsubscribeExit = window.forgeDesk.onTerminalExit((event) => {
       setState((current) => markTerminalTabExited(current, event.sessionId, event.exitCode, event.signal))
@@ -455,7 +450,7 @@ export function TerminalWorkspace({
       unsubscribeData()
       unsubscribeExit()
     }
-  }, [])
+  }, [pendingOutput])
 
   const closeTab = useCallback(
     async (sessionId: string) => {
