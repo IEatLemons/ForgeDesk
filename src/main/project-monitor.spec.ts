@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import test from 'node:test'
+import { ProjectMonitorService, parseMonitorHistory, parseServerMonitorSample, projectMonitorSshArgs, serverMonitorSshArgs } from './project-monitor.js'
+
+const host = { host: 'server.test', username: 'ubuntu', port: 22, identityFile: '' }
+const at = '2026-12-23T01:27:01+00:00'
+const sourceA = 'cdbf39d0-a414-45b8-8a25-5e9e516093a0'
+const sourceB = 'b814ee02-cc48-412d-bdc9-ec1833162f13'
+
+function payload(project: string, sourceId: string, service: string, memory: number): string {
+  const point = { at, compose_project: project, cpu_avg_vcpu: null, memory_bytes: memory, disk: null }
+  return JSON.stringify({
+    sourceId, composeProject: project, bucketSeconds: 60,
+    points: [point],
+    latest: {
+      ...point, unavailable_services: [], disk_error: null,
+      containers: [{ id: '1234567890ab', service, cpu_avg_vcpu: null, memory_bytes: memory }]
+    }
+  })
+}
+
+test('SSH uses a fixed reader and validated identifiers', () => {
+  const args = projectMonitorSshArgs(host, 'macmini-data', '24h')
+  assert.ok(args.includes('StrictHostKeyChecking=yes'))
+  assert.ok(args.includes('ClearAllForwardings=yes'))
+  assert.equal(args.at(-1), 'sudo -n /usr/local/sbin/forgedesk-project-monitor macmini-data 24h')
+  assert.throws(() => projectMonitorSshArgs(host, 'db; echo invalid', '24h'))
+  assert.throws(() => projectMonitorSshArgs({ ...host, host: '-V' }, 'db-data', '24h'))
+})
+
+test('server samples use the fixed host reader and whole-machine counters', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const sample = {
+      scope: 'server', at, hostname: 'ucard', cpuCount: 12, cpuPercent: 8.5, memoryUsedBytes: 1024,
+      memoryTotalBytes: 4096, rootUsedBytes: 2048, rootTotalBytes: 8192, uptimeSeconds: 60
+    }
+    const args = serverMonitorSshArgs(host)
+    assert.equal(args.at(-1), 'sudo -n /usr/local/sbin/forgedesk-project-monitor --host')
+    const service = new ProjectMonitorService(() => db, id => id === 'server-profile' ? host : undefined,
+      async received => {
+        assert.deepEqual(received, args)
+        return JSON.stringify(sample)
+      })
+    assert.equal((await service.server({ hostId: 'server-profile', refresh: false })).sample, null)
+    const live = await service.server({ hostId: 'server-profile', refresh: true })
+    assert.equal(live.error, null)
+    assert.equal(live.sample?.cpuPercent, 8.5)
+    assert.deepEqual((await service.server({ hostId: 'server-profile', refresh: false })).sample, live.sample)
+    assert.throws(() => parseServerMonitorSample(payload('db', sourceA, 'gateway', 2048)))
+    assert.throws(() => parseServerMonitorSample(JSON.stringify({ ...sample, memoryUsedBytes: 5000 })))
+  } finally {
+    db.close()
+  }
+})
+
+test('monitor payload preserves missing values and rejects another project or source', () => {
+  const data = payload('macmini-data', sourceA, 'gateway', 4096)
+  const valid = parseMonitorHistory(data, 'macmini-data', sourceA)
+  assert.equal(valid.latest?.cpu_avg_vcpu, null)
+  assert.equal(valid.points[0]?.memory_bytes, 4096)
+  assert.throws(() => parseMonitorHistory(data, 'other-project', sourceA))
+  assert.throws(() => parseMonitorHistory(data, 'macmini-data', sourceB))
+  for (const field of ['latest', 'points'] as const) {
+    const changed = JSON.parse(data)
+    const entry = field === 'points' ? changed.points[0] : changed.latest
+    entry.compose_project = 'foreign'
+    assert.throws(() => parseMonitorHistory(JSON.stringify(changed), 'macmini-data', sourceA))
+  }
+})
+
+test('two projects on the same SSH host have isolated history and cache', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec("CREATE TABLE projects (id TEXT PRIMARY KEY); INSERT INTO projects VALUES ('app-a'), ('app-b')")
+    const sources: Record<string, string> = {
+      'macmini-data': payload('macmini-data', sourceA, 'gateway', 2048),
+      'second-stack': payload('second-stack', sourceB, 'worker', 8192)
+    }
+    const service = new ProjectMonitorService(() => db, id => id === 'one-server' ? host : undefined,
+      async args => sources[args.at(-1)!.split(' ').at(-2)!]!)
+    const a = await service.save({ projectId: 'app-a', hostId: 'one-server', composeProject: 'macmini-data', environment: 'production' })
+    const b = await service.save({ projectId: 'app-b', hostId: 'one-server', composeProject: 'second-stack', environment: 'test' })
+    const [one, two] = await Promise.all([
+      service.refresh({ id: a.id, range: '7d' }),
+      service.refresh({ id: b.id, range: '7d' })
+    ])
+    assert.equal(one.history?.latest?.containers[0]?.service, 'gateway')
+    assert.equal(two.history?.latest?.containers[0]?.service, 'worker')
+    assert.equal(one.history?.points[0]?.memory_bytes, 2048)
+    assert.equal(two.history?.points[0]?.memory_bytes, 8192)
+    assert.deepEqual(service.list().map(row => row.binding.sourceId), [sourceA, sourceB])
+
+    sources['macmini-data'] = sources['second-stack']
+    const mismatched = await service.refresh({ id: a.id, range: '7d' })
+    assert.ok(mismatched.error)
+    assert.equal(mismatched.history?.latest?.containers[0]?.service, 'gateway')
+    assert.equal(service.read({ id: b.id, range: '7d' }).history?.latest?.containers[0]?.service, 'worker')
+  } finally {
+    db.close()
+  }
+})
+
+// Offline metadata edits preserve samples. An explicit source change replaces them.
+test('bind edits, source changes, and unbinding preserve ownership of project samples', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec("CREATE TABLE projects (id TEXT PRIMARY KEY); INSERT INTO projects VALUES ('app-a'), ('app-b')")
+    const payloads = {
+      'macmini-data': payload('macmini-data', sourceA, 'gateway', 2048),
+      'second-stack': payload('second-stack', sourceB, 'worker', 8192)
+    }
+    let offline = false
+    let completePrior: ((output: string) => void) | undefined
+    let pausePrior = false
+    const service = new ProjectMonitorService(() => db, id => id === 'one-server' ? host : undefined,
+      async args => {
+        if (offline) throw new Error('SSH offline')
+        const tokens = args.at(-1)!.split(' ')
+        const project = tokens.at(-2) as keyof typeof payloads
+        if (pausePrior && project === 'macmini-data') return new Promise(resolve => { completePrior = resolve })
+        return payloads[project]
+      })
+    const input = { projectId: 'app-a', hostId: 'one-server', composeProject: 'macmini-data', environment: 'production' }
+    const first = await service.save(input)
+    await service.refresh({ id: first.id, range: '7d' })
+
+    offline = true
+    const edited = await service.update({ ...input, id: first.id, environment: 'staging' })
+    assert.equal(edited.environment, 'staging')
+    assert.equal(service.read({ id: edited.id, range: '7d' }).latest?.memory_bytes, 2048)
+    await assert.rejects(service.update({ ...edited, composeProject: 'second-stack' }), /SSH offline/)
+    assert.equal(service.list()[0].binding.composeProject, 'macmini-data')
+    offline = false
+
+    // An in-flight request for the former source cannot repopulate its cache.
+    pausePrior = true
+    const previousRead = service.refresh({ id: edited.id, range: '1h' })
+    const moved = await service.update({ ...edited, projectId: 'app-b', composeProject: 'second-stack' })
+    completePrior?.(payloads['macmini-data'])
+    const raced = await previousRead
+    assert.equal(moved.id, first.id)
+    assert.equal(moved.sourceId, sourceB)
+    assert.equal(raced.latest?.memory_bytes, 8192)
+    assert.equal(service.read({ id: moved.id, range: '7d' }).history, null)
+    assert.throws(() => service.assertHostUnused('one-server'))
+    service.unbind(moved.id)
+    assert.doesNotThrow(() => service.assertHostUnused('one-server'))
+    assert.equal(service.list().length, 0)
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM project_monitor_cache').get()?.count, 0)
+    assert.throws(() => service.read({ id: moved.id, range: '24h' }))
+    const rebound = await service.save({ ...input, projectId: 'app-b', composeProject: 'second-stack' })
+    assert.equal(service.read({ id: rebound.id, range: '24h' }).latest?.containers[0]?.service, 'worker')
+  } finally {
+    db.close()
+  }
+})

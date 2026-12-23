@@ -3042,6 +3042,7 @@ interface Window {
     listServiceRuntimeLogs: (serviceId: string, environmentName: string, deploymentId?: string) => Promise<ServiceEnvironmentLogRecord[]>
     inspectProjectDeploymentContext: (repositoryId: string) => Promise<DeploymentInspection>
     suggestProjectDeploymentConfig: (repositoryId: string, input: { provider: DeploymentProviderType; sourceMode: DeploymentSourceMode }) => Promise<ProjectDeploymentSuggestion>
+    projectMonitor: import('../../shared/project-monitor').ProjectMonitorApi
     readProjectRuntime: (projectId: string) => Promise<import('../../shared/project-runtime').ProjectRuntimeSnapshot[]>
     refreshProjectRuntime: (input: { projectId: string; targetId: string }) => Promise<import('../../shared/project-runtime').ProjectRuntimeSnapshot>
     readProjectRuntimeLogs: (input: { projectId: string; targetId: string }) => Promise<import('../../shared/project-runtime').ProjectRuntimeLog>

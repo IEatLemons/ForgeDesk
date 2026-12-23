@@ -6,6 +6,7 @@ import type { ServiceHealthCheckScope } from '../shared/service-health'
 import type { TerminalOpenRequest, TerminalWindowSelection } from '../shared/terminal-window'
 import { contextBridge, ipcRenderer } from 'electron'
 import { parseGitIpcPayload } from './git-ipc'
+import type { ProjectMonitorApi } from '../shared/project-monitor'
 import type { MobileAccessApi } from '../shared/mobile-access'
 import type { TaskCommand, TaskHistoryQuery } from '../shared/task-workspace'
 
@@ -37,6 +38,16 @@ contextBridge.exposeInMainWorld('forgeDesk', {
     ipcRenderer.on('workspace:updated',wrapped)
     return ()=>ipcRenderer.removeListener('workspace:updated',wrapped)
   },
+  projectMonitor: {
+    server: input => ipcRenderer.invoke('project-monitor:server', input),
+    list: () => ipcRenderer.invoke('project-monitor:list'),
+    check: input => ipcRenderer.invoke('project-monitor:check', input),
+    save: input => ipcRenderer.invoke('project-monitor:save', input),
+    update: input => ipcRenderer.invoke('project-monitor:update', input),
+    unbind: id => ipcRenderer.invoke('project-monitor:unbind', id),
+    read: input => ipcRenderer.invoke('project-monitor:read', input),
+    refresh: input => ipcRenderer.invoke('project-monitor:refresh', input)
+  } satisfies ProjectMonitorApi,
   readProjectRuntime: (projectId: string) => ipcRenderer.invoke('project:runtime:read', projectId),
   refreshProjectRuntime: (input: { projectId: string; targetId: string }) => ipcRenderer.invoke('project:runtime:refresh', input),
   readProjectRuntimeLogs: (input: { projectId: string; targetId: string }) => ipcRenderer.invoke('project:runtime:logs', input),

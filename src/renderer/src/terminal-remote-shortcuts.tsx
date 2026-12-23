@@ -4,10 +4,8 @@ import {
   Empty,
   Form,
   Input,
-  InputNumber,
   Modal,
   Popconfirm,
-  Select,
   Space,
   Spin,
   Tooltip,
@@ -17,6 +15,7 @@ import { CodeOutlined, DeleteOutlined, EditOutlined, FolderOpenOutlined, KeyOutl
 import { useEffect, useMemo, useState } from 'react'
 import { getErrorMessage } from './error-messages'
 import type { TerminalOpenRequest } from './terminal-panel-events'
+import { defaultRemoteGroupId, remoteHostValues, TerminalRemoteHostFields } from './terminal-remote-host-fields'
 import { createTerminalRemoteGroupSections, formatTerminalRemoteTarget } from './terminal-remote-shortcuts-view'
 
 type TerminalRemoteShortcutsProps = {
@@ -26,8 +25,6 @@ type TerminalRemoteShortcutsProps = {
 type TerminalRemoteGroupForm = {
   name: string
 }
-
-const defaultRemoteGroupId = 'remote-group-default'
 
 function getPathFileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path
@@ -56,23 +53,6 @@ export function TerminalRemoteShortcuts({ onOpenTerminalRequest }: TerminalRemot
   const defaultGroup = groups.find(isDefaultRemoteGroup) ?? groups[0] ?? null
   const sections = useMemo(() => createTerminalRemoteGroupSections(groups, hosts, searchText), [groups, hosts, searchText])
   const visibleHostCount = sections.reduce((count, section) => count + section.hosts.length, 0)
-  const identityFileOptions = useMemo(() => {
-    const options = privateKeys.map((key) => ({
-      label: `${key.fileName}${key.hasPassphrase ? ' · 有密码' : ''}`,
-      value: key.path
-    }))
-    const currentIdentityFile = editingHost?.identityFile
-
-    if (currentIdentityFile && !options.some((option) => option.value === currentIdentityFile)) {
-      options.unshift({
-        label: getPathFileName(currentIdentityFile),
-        value: currentIdentityFile
-      })
-    }
-
-    return options
-  }, [editingHost?.identityFile, privateKeys])
-
   async function refreshRemoteShortcuts(): Promise<void> {
     if (!window.forgeDesk) {
       setGroups([])
@@ -123,15 +103,7 @@ export function TerminalRemoteShortcuts({ onOpenTerminalRequest }: TerminalRemot
 
   function openHostModal(host?: TerminalRemoteHostRecord): void {
     setEditingHost(host ?? null)
-    hostForm.setFieldsValue({
-      groupId: host?.groupId ?? defaultGroup?.id ?? '',
-      host: host?.host ?? '',
-      identityFile: host?.identityFile ?? '',
-      name: host?.name ?? '',
-      notes: host?.notes ?? '',
-      port: host?.port ?? 22,
-      username: host?.username ?? ''
-    })
+    hostForm.setFieldsValue(remoteHostValues(host, defaultGroup?.id))
     setHostModalOpen(true)
   }
 
@@ -371,36 +343,7 @@ export function TerminalRemoteShortcuts({ onOpenTerminalRequest }: TerminalRemot
         onCancel={closeHostModal}
       >
         <Form form={hostForm} layout="vertical">
-          <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入连接名称' }]}>
-            <Input placeholder="prod-api-01" />
-          </Form.Item>
-          <Form.Item name="groupId" label="分组" rules={[{ required: true, message: '请选择分组' }]}>
-            <Select popupClassName="terminal-remote-select-popup" options={groups.map((group) => ({ label: group.name, value: group.id }))} />
-          </Form.Item>
-          <div className="terminal-remote-endpoint-grid">
-            <Form.Item name="username" label="用户">
-              <Input placeholder="deploy" />
-            </Form.Item>
-            <Form.Item name="host" label="Host" rules={[{ required: true, message: '请输入 Host' }]}>
-              <Input placeholder="example.com" />
-            </Form.Item>
-            <Form.Item name="port" label="端口" rules={[{ type: 'number', min: 1, max: 65535, message: '端口范围 1-65535' }]}>
-              <InputNumber min={1} max={65535} precision={0} />
-            </Form.Item>
-          </div>
-          <Form.Item name="identityFile" label="私钥">
-            <Select
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              options={identityFileOptions}
-              popupClassName="terminal-remote-select-popup"
-              placeholder={identityFileOptions.length > 0 ? '选择已有私钥' : '未检测到本机私钥'}
-            />
-          </Form.Item>
-          <Form.Item name="notes" label="备注">
-            <Input.TextArea rows={3} placeholder="用途、环境或跳板说明" />
-          </Form.Item>
+          <TerminalRemoteHostFields groups={groups} privateKeys={privateKeys} host={editingHost} />
         </Form>
       </Modal>
     </aside>

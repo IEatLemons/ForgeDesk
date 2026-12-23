@@ -6,7 +6,7 @@ import { APP_NAVIGATION_ITEMS } from './app-navigation.js'
 describe('production workspace navigation', () => {
   it('has a direct overview and separate project and task entries', () => {
     const primary = GLOBAL_DIRECTORY.filter(item => !item.footer)
-    assert.deepEqual(primary.map(item => item.label), ['概览', '项目', '任务', 'AI 工作台'])
+    assert.deepEqual(primary.map(item => item.label), ['概览', '项目', '监控', '任务', 'AI 工作台'])
     assert.equal(primary[0].children, undefined)
     assert.deepEqual(directoryParents(PROJECT_DIRECTORY,'repositories'), ['code'])
     assert.deepEqual(directoryParents(PROJECT_DIRECTORY,'tasks'), [])
@@ -22,6 +22,13 @@ describe('production workspace navigation', () => {
     assert.deepEqual(visitRoute(createWorkspaceHistory(),old).entries,[globalPage('projects'),old])
     assert.ok(validRoute({...projectPage('p','tasks'),taskSummaryFilter:'urgent'}))
     assert.equal(validRoute({...projectPage('p','tasks'),taskSummaryFilter:'unknown'}),false)
+  })
+  it('routes monitoring to its overview, detail and configuration pages and keeps the old project link working', () => {
+    assert.equal(globalPage('monitoring').page, 'dashboard')
+    for (const page of ['dashboard', 'servers', 'projects', 'config']) assert.ok(validRoute(globalPage('monitoring', page)))
+    const old = { ...globalPage('resources', 'project-monitor'), projectFilter: 'p' }
+    assert.deepEqual(normalizeWorkspaceRoute(old), { ...globalPage('monitoring', 'projects'), projectFilter: 'p' })
+    assert.equal(validRoute(old), false)
   })
   it('routes the AI workbench and previous session links to the native Codex directory', () => {
     const codex = globalPage('ai', 'codex-projects')

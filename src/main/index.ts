@@ -21,6 +21,7 @@ import type { QuickBuildStartInput, QuickBuildRestartInput, QuickBuildTask as Qu
 import { setProjectArchived } from './project-archive'
 import { removeUnavailableRepositoryRecord } from './repository-records'
 import { ProjectRuntimeService } from './project-runtime'
+import { ProjectMonitorService, runProjectMonitorSsh } from './project-monitor'
 import { AsyncReadCache } from './async-read-cache'
 import { getRepositoryIndexLockIssue } from './git-index-lock'
 import { RendererMemoryDiagnostics } from './renderer-memory-diagnostics'
@@ -9258,6 +9259,7 @@ ipcMain.handle('terminal:remote-host:save', async (_event, input: TerminalRemote
 })
 
 ipcMain.handle('terminal:remote-host:delete', async (_event, hostId: string): Promise<TerminalRemoteHostRecord[]> => {
+  projectMonitor.assertHostUnused(hostId)
   return deleteTerminalRemoteHostRecord(getDatabase(), hostId)
 })
 
@@ -9274,6 +9276,21 @@ ipcMain.handle('terminal:remote-host:ssh-command', async (_event, hostId: string
 registerTerminalIpc(ipcMain, terminalService)
 ipcMain.on('terminal:monitor-view', (_event, id, view) => terminalService.setMonitorView(id, view))
 ipcMain.handle('terminal:sample-host', (_event, sessionId: string) => terminalService.sampleHost(sessionId))
+
+const projectMonitor = new ProjectMonitorService(
+  () => getDatabase(),
+  id => listTerminalRemoteHostRecords(getDatabase()).find(host => host.id === id),
+  args => withSavedSshPassphrases(env => runProjectMonitorSsh(args, env))
+)
+ipcMain.handle('project-monitor:server', (_event, input) => projectMonitor.server(input))
+ipcMain.handle('project-monitor:list', () => projectMonitor.list())
+ipcMain.handle('project-monitor:check', (_event, input) => projectMonitor.check(input))
+ipcMain.handle('project-monitor:save', (_event, input) => projectMonitor.save(input))
+ipcMain.handle('project-monitor:update', (_event, input) => projectMonitor.update(input))
+ipcMain.handle('project-monitor:unbind', (_event, id: string) => projectMonitor.unbind(id))
+ipcMain.handle('project-monitor:read', (_event, input) => projectMonitor.read(input))
+ipcMain.handle('project-monitor:refresh', (_event, input) => projectMonitor.refresh(input))
+
 registerDockerIpc(ipcMain, createDockerIpcService(() => getDatabase(), () => BrowserWindow.getAllWindows()))
 
 ipcMain.handle('external:open-git-download', async (): Promise<void> => {

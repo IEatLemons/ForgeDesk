@@ -10,6 +10,7 @@ export type AppNavigationKey =
   | 'services'
   | 'data-sources'
   | 'docker'
+  | 'monitoring'
   | 'tools'
   | 'system-monitor'
   | 'system-info'
@@ -47,6 +48,7 @@ export const APP_NAVIGATION_ITEMS: AppNavigationItem[] = [
   { key: 'tasks', label: '任务', section: 'work' },
   { key: 'docs', label: '资料与文档', section: 'study' },
   { key: 'projects', label: '项目', section: 'work' },
+  { key: 'monitoring', label: '监控', section: 'work' },
   { key: 'ai-tools', label: 'AI 工具', section: 'work' },
   { key: 'services', label: '服务', section: 'work' },
   { key: 'data-sources', label: '数据源', section: 'work' },
@@ -62,6 +64,7 @@ export function getNavigationItemsForMode(mode: AppMode): AppNavigationItem[] {
   if (mode === 'simple') {
     return APP_NAVIGATION_ITEMS.filter((item) => (
       item.key === 'projects'
+      || item.key === 'monitoring'
       || item.key === 'ai-tools'
       || item.key === 'tasks'
       || item.key === 'settings'

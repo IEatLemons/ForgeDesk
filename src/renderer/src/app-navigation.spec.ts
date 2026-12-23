@@ -12,7 +12,7 @@ describe('app navigation', () => {
   it('organizes the workspace around life, study, work, and computer areas', () => {
     assert.deepEqual(
       APP_NAVIGATION_ITEMS.map((item) => item.key),
-      ['overview', 'market-news', 'settings', 'tasks', 'docs', 'projects', 'ai-tools', 'services', 'data-sources', 'docker', 'tools', 'system-monitor', 'system-info', 'ai-chat', 'terminal']
+      ['overview', 'market-news', 'settings', 'tasks', 'docs', 'projects', 'monitoring', 'ai-tools', 'services', 'data-sources', 'docker', 'tools', 'system-monitor', 'system-info', 'ai-chat', 'terminal']
     )
     assert.deepEqual(
       APP_NAVIGATION_SECTIONS.filter((section) => section.placement === 'main').map((section) => section.key),
@@ -36,7 +36,7 @@ describe('app navigation', () => {
   })
 
   it('exposes tasks, projects, AI tools, and settings in simple mode', () => {
-    assert.deepEqual(getNavigationItemsForMode('simple').map((item) => item.key), ['settings', 'tasks', 'projects', 'ai-tools'])
+    assert.deepEqual(getNavigationItemsForMode('simple').map((item) => item.key), ['settings', 'tasks', 'projects', 'monitoring', 'ai-tools'])
     assert.deepEqual(getNavigationSectionsForMode('simple').map((section) => section.key), ['system', 'work'])
     assert.equal(isNavigationKeyVisible('simple', 'tasks'), true)
     assert.equal(isNavigationKeyVisible('simple', 'projects'), true)

@@ -111,6 +111,14 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 The product document is stored at `docs/ForgeDesk 项目文档.pdf`.
 
+## 监控
+
+桌面版主导航的「监控」与「项目」同级。默认进入「看板」，汇总已接入的项目和服务器。打开「服务器监控」可选择 SSH 主机，读取整机 CPU、内存、根分区和运行时长。打开「配置」可管理远程终端共用的 SSH 连接，以及 ForgeDesk 项目、环境、SSH 主机和 Compose 项目的监控绑定。修改部署环境会复用已有采样，切换采集来源会重新读取对应历史。解除绑定只移除 ForgeDesk 中的绑定和本地缓存，服务器的采集任务与原始记录继续保留。可以测试读取后再保存，也可以从项目「日志与监控」直达。页面显示最新采样、容器明细和 1 小时至 30 天的历史。较大的时间范围使用区间峰值展示 CPU 和内存。暂时连不上服务器时会显示上一次读取的缓存和采样时间。
+
+采集由部署主机上的现有任务执行。ForgeDesk 通过 SSH 调用固定的服务器读取器。对已有 JSONL 采集器的主机，由管理员将 `scripts/forgedesk-project-monitor.py` 安装为 root 所有的 `/usr/local/sbin/forgedesk-project-monitor`，权限为 `0755`。SSH 账号需可通过非交互 sudo 执行该读取器。每个 Compose 项目在 `/etc/forgedesk/project-monitor.d/<compose-project>.json` 登记一个稳定且唯一的 `source_id`（UUID），并将 `directory` 指向该项目在 `/var/log` 下的采集目录。该配置由管理员维护。
+
+目录内的文件按 UTC 日期命名为 `YYYY-MM-DD.jsonl`。每行是一份记录，包含 UTC 时间、Compose 项目标识、CPU vCPU、内存字节、容器明细以及可选磁盘采样。可通过 `sudo -n /usr/local/sbin/forgedesk-project-monitor <compose-project> 1h` 核对来源和数据。磁盘图展示采集器记录的项目目录与容器日志用量。服务器实时采样可用 `sudo -n /usr/local/sbin/forgedesk-project-monitor --host` 核对。
+
 ## Lark 多维表格机器人
 
 ForgeDesk 已支持接入独立的 Lark Bot Service：在“设置 → OA / Lark 文档”中填写 Bot Service 地址和 `ADMIN_TOKEN` 后，可以查看多维表格任务与通知记录，并执行立即同步、测试消息、立即提醒和运行配置修改。管理令牌只保存在主进程的本机设置文件中，渲染页面不会回显明文。

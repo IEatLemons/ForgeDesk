@@ -112,6 +112,7 @@ import { DirectoryLanding, ProgressOverview, RepositoryDirectory } from './works
 import { RepositoryHistoryFilters, RepositoryWorkspaceHeader } from './repository-workspace-header'
 import { getRepositoryView } from './repository-workspace-view'
 import { ProjectRuntimePanel } from './project-runtime-panel'
+import { MonitoringWorkspace } from './monitoring-workspace'
 import { ProjectOperationsPanel, type OperationsView } from './project-operations-panel'
 import { ServiceHealthControls } from './service-health-controls'
 import { domainHealth } from './project-operations-view'
@@ -14239,6 +14240,7 @@ function ProjectOperationsWorkspace({ project, repositories, view, route, visibl
   return <>
     <ProjectOperationsPanel projectId={project.id} view={view} serviceId={route.scope === 'project' ? route.serviceId : undefined} environmentName={route.scope === 'project' ? route.environmentName : undefined} onNavigate={onNavigate} onInspect={(service, tab) => setDetail({ service, tab: tab === 'deployments' ? 'environments' : tab })} onNewDeployment={view === 'deployments' ? () => setWizardOpen(true) : undefined} />
     {view === 'deployments' ? <Space wrap className="operations-release-actions"><Button onClick={onRelease} disabled={!repositories.length}>版本发布 / 移动端构建与分发</Button><Button onClick={onApproval} disabled={!repositories.length}>发布审批</Button><Button onClick={() => setWizardOpen(true)}>发布目标与任务日志</Button></Space> : null}
+    {view === 'monitoring' ? <Button icon={<LineChartOutlined />} onClick={() => onNavigate({ ...globalPage('monitoring', 'projects'), projectFilter: project.id })}>打开项目监控</Button> : null}
     {view === 'environments' || view === 'monitoring' ? <ProjectRuntimePanel projectId={project.id} visible={visible} onConfigure={configure} compactEmpty /> : null}
     {view === 'domains' ? <Collapse items={[{ key: 'cloudflare', label: 'Cloudflare DNS 管理', children: <ProjectCloudflareSettings project={project} view="operations" onConfigure={configure} /> }]} /> : null}
     <Drawer title="新建部署 · 发布目标与任务" width="min(1100px, 100vw)" open={wizardOpen} onClose={() => setWizardOpen(false)}>{wizardOpen ? <ProjectDeploymentPanel project={project} repositories={repositories} open={visible && wizardOpen} onConfigureConnection={configure} /> : null}</Drawer>
@@ -23096,6 +23098,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     services: <ThunderboltOutlined />,
     'data-sources': <DatabaseOutlined />,
     docker: <DockerOutlined />,
+    monitoring: <LineChartOutlined />,
     tools: <ToolOutlined />,
     'system-monitor': <DesktopOutlined />,
     'system-info': <InfoCircleOutlined />,
@@ -23603,6 +23606,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
         entityId={route.entityId} onSelectTask={entityId => navigation.go({ ...route, entityId })}
         onOpenProject={id => navigation.go(projectPage(id, 'tasks'))} />
       if (route.area === 'ai') return <AiChatPanel usesCustomTitleBar={false} onBack={navigation.back} onOpenAiSettings={()=>openSettingsModule('ai')} />
+      if (route.area === 'monitoring') return <MonitoringWorkspace projects={projects} route={route} onNavigate={navigation.go} />
       if (route.area === 'resources') {
         if (route.page === 'services') return <GlobalServiceCenterPanel onSystemLog={appendSystemLog} onDeploymentRefreshActiveChange={setDeploymentRefreshActive} onOpenSystemLog={()=>setSystemLogDrawerOpen(true)} />
         if (route.page === 'data-sources') return <DataSourcePanel />
@@ -23895,6 +23899,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
               </section>
             )}
             {!loadingWorkspace && activeKey === 'data-sources' && <DataSourcePanel />}
+            {!loadingWorkspace && activeKey === 'monitoring' && <MonitoringWorkspace projects={projects} />}
             {!loadingWorkspace && activeKey === 'docker' && <DockerPanel onOpenTerminalRequest={openGlobalTerminalRequest} />}
             {!loadingWorkspace && activeKey === 'docs' && <OaDocsPanel onOpenSettings={() => openSettingsModule('oa')} />}
             {!loadingWorkspace && activeKey === 'tasks' && <TaskListPanel />}

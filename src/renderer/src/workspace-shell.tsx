@@ -20,6 +20,7 @@ const icons: Record<string, ReactNode> = {
   runtime: <RocketOutlined />, 'project-settings': <SettingOutlined />,
   activity: <HistoryOutlined />, sessions: <MessageOutlined />, directories: <FolderOpenOutlined />,
   services: <RocketOutlined />, 'data-sources': <DatabaseOutlined />, docker: <AppstoreOutlined />,
+  monitoring: <DashboardOutlined />, dashboard: <DashboardOutlined />, servers: <DatabaseOutlined />, config: <SettingOutlined />,
   security: <SafetyOutlined />, development: <CodeOutlined />, data: <DatabaseOutlined />,
   reading: <BookOutlined />, diagnostics: <DashboardOutlined />, display: <AppstoreOutlined />,
   credentials: <SafetyOutlined />, integrations: <BranchesOutlined />, maintenance: <ToolOutlined />
@@ -78,7 +79,7 @@ export function WorkspaceShell(props: Props): JSX.Element {
   const selectGlobalPage = (key: string) => {
     const [areaKey, pageKey] = key.split('/') as [WorkspaceArea, string | undefined]
     if (pageKey === 'terminal') { setMobileOpen(false); setPopupKeys([]); props.onOpenTerminal(); return }
-    go(pageKey && route.scope === 'global' && route.area === areaKey
+    go(pageKey && route.scope === 'global' && route.area === areaKey && areaKey !== 'monitoring'
       ? { ...route, page: pageKey, entityId: undefined }
       : globalPage(areaKey, pageKey))
   }
