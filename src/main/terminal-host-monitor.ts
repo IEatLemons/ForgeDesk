@@ -20,19 +20,30 @@ export type TerminalHostSession = {
   dispose: () => void
 }
 
-function connectionArgs({ host, username, port, identityFile }: TerminalRemoteHostRecord): string[] {
+function savedSshUri({ host, username }: TerminalRemoteHostRecord): URL | undefined {
+  if (username || !host.startsWith('ssh://')) return undefined
+
+  const uri = URL.parse(host)
+  if (!uri || /\s|\p{Cc}/u.test(host) || uri.password || uri.search || uri.hash || (uri.pathname && uri.pathname !== '/')) {
+    throw new Error('请输入有效的 SSH 主机地址或别名')
+  }
+  return uri
+}
+
+function connectionArgs({ host, username, port, identityFile }: TerminalRemoteHostRecord, uri?: URL): string[] {
   // Keep user input out of option parsing and shell expansions in SSH config (e.g. ProxyCommand %h).
-  const separator = username ? -1 : host.lastIndexOf('@')
-  const user = separator < 0 ? username : host.slice(0, separator)
-  const address = host.slice(separator + 1)
+  const separator = username || uri ? -1 : host.lastIndexOf('@')
+  const user = uri ? decodeURIComponent(uri.username) : separator < 0 ? username : host.slice(0, separator)
+  const address = uri ? decodeURIComponent(uri.hostname.replace(/^\[(.*)\]$/, '$1')) : host.slice(separator + 1)
+  const effectivePort = port === 22 && uri?.port ? Number(uri.port) : port
   if (!/^(?!-)[\p{L}\p{N}_.:%-]+$/u.test(address) || host.startsWith('@')) throw new Error('请输入有效的 SSH 主机地址或别名')
   if (user && !/^(?!-)[\p{L}\p{N}_.@+-]+$/u.test(user)) throw new Error('请输入有效的 SSH 用户名')
   if (/^\s*-|\p{Cc}/u.test(identityFile)) throw new Error('请输入有效的 SSH 私钥路径')
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须在 1 到 65535 之间')
+  if (!Number.isInteger(effectivePort) || effectivePort < 1 || effectivePort > 65535) throw new Error('端口必须在 1 到 65535 之间')
 
   const args: string[] = []
   if (identityFile) args.push('-i', identityFile.startsWith('~/') ? join(homedir(), identityFile.slice(2)) : identityFile)
-  if (port !== 22) args.push('-p', String(port))
+  if (uri?.port || effectivePort !== 22) args.push('-p', String(effectivePort))
   if (user) args.push('-l', user)
   return [...args, '--', address]
 }
@@ -178,8 +189,13 @@ export class TerminalHostMonitor {
   ) {}
 
   prepare(host: TerminalRemoteHostRecord): TerminalHostSession {
-    const args = connectionArgs(host)
+    const uri = savedSshUri(host)
+    const args = connectionArgs(host, uri)
     const command = { file: 'ssh', args }
+    if (uri) {
+      // Keep existing URI shortcuts usable without starting a monitoring socket.
+      return { command, sample: async () => emptySample('unsupported', this.now()), dispose: () => {} }
+    }
     let directory: string
     try {
       // POSIX mkdtemp creates a private 0700 directory. Keep sun_path short even on macOS.

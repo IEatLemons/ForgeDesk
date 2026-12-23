@@ -56,9 +56,29 @@ describe('terminal host connection', () => {
     for (const invalid of [
       { host: '-oProxyCommand=bad' }, { host: 'api;echo' }, { host: 'user@-opt', username: '' },
       { host: 'user@host\nbad', username: '' }, { host: 'a b' }, { host: '' },
+      { host: 'ssh://user%0Abad@api.test', username: '' }, { host: 'ssh://api%40other.test', username: '' },
+      { host: 'ssh://user:secret@api.test', username: '' }, { host: 'ssh://api.test/command', username: '' },
       { username: '-o' }, { username: 'a\tb' }, { identityFile: '-v' }, { identityFile: '~/path\0' },
       { port: 0 }, { port: 65536 }, { port: 22.5 }, { port: NaN }
     ]) assert.throws(() => monitor.prepare({ ...host, ...invalid }))
+  })
+
+  it('opens an existing SSH URI shortcut without enabling monitoring', async () => {
+    const monitor = new TerminalHostMonitor(() => assert.fail('unexpected SSH subprocess'))
+    const shortcut = { ...host, host: 'ssh://ops%2Bqa@api.test:2202/', username: '', port: 22 }
+    const session = monitor.prepare(shortcut)
+    const identity = join(homedir(), ".ssh/operator's key")
+    assert.deepEqual(session.command, { file: 'ssh', args: ['-i', identity, '-p', '2202', '-l', 'ops+qa', '--', 'api.test'] })
+    assert.equal((await session.sample()).status, 'unsupported')
+    session.dispose()
+
+    const override = monitor.prepare({ ...shortcut, port: 2222 })
+    assert.deepEqual(override.command.args, ['-i', identity, '-p', '2222', '-l', 'ops+qa', '--', 'api.test'])
+    override.dispose()
+
+    const explicitDefault = monitor.prepare({ ...shortcut, host: 'ssh://ops%2Bqa@api.test:22/' })
+    assert.deepEqual(explicitDefault.command.args, ['-i', identity, '-p', '22', '-l', 'ops+qa', '--', 'api.test'])
+    explicitDefault.dispose()
   })
 
   it('preserves an ordinary SSH terminal on Windows without attempting multiplexing', async () => {
