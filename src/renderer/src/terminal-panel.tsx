@@ -610,8 +610,9 @@ export function TerminalWorkspace({
           <Tooltip title="新建终端">
             <Button size="small" type="text" icon={<PlusOutlined />} onClick={() => openTerminal().catch(reportError)} />
           </Tooltip>
-          <Tooltip title="重启终端">
-            <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => restartActiveTab().catch(reportError)} />
+          <Tooltip title={activeTab?.remoteHostId ? '重新连接 SSH' : '重启终端'}>
+            <Button size="small" type="text" aria-label={activeTab?.remoteHostId ? '重新连接 SSH' : '重启终端'}
+              icon={<ReloadOutlined />} onClick={() => restartActiveTab().catch(reportError)} />
           </Tooltip>
         </Space>
       </div>

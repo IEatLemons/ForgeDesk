@@ -1,9 +1,11 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   ArrowDownOutlined, ArrowUpOutlined, CloudServerOutlined, LayoutOutlined,
-  LoadingOutlined, PauseOutlined, PlayCircleOutlined, ReloadOutlined, SafetyOutlined
+  LoadingOutlined, PauseOutlined, PlayCircleOutlined, PoweroffOutlined, RedoOutlined, ReloadOutlined, SafetyOutlined
 } from '@ant-design/icons'
-import type { TerminalHostSample, TerminalMonitorView } from '../../shared/terminal-host-monitor'
+import type { TerminalHostSample, TerminalMonitorView, TerminalPowerAction } from '../../shared/terminal-host-monitor'
+import { message } from './app-message'
+import { getErrorMessage } from './error-messages'
 import { formatBytes, formatDurationSeconds } from './system-monitor-view'
 import { appendHostSample, hostChecks, hostPercent, hostRate, hostTrendPath, hostUsage, watchTerminalHost } from './terminal-host-view'
 import './terminal-host-overview.css'
@@ -11,8 +13,13 @@ import './terminal-host-overview.css'
 type HostProps = { sessionId: string; visible: boolean; hostLabel?: string; initialView?: TerminalMonitorView }
 type State = 'idle' | 'pending' | 'paused' | TerminalHostSample['status']
 
+const powerControls = [
+  { action: 'reboot', label: '重启', name: '重启远程主机', Icon: RedoOutlined },
+  { action: 'poweroff', label: '关机', name: '远程主机关机', Icon: PoweroffOutlined }
+] as const
+
 const messages: Record<State, string> = {
-  idle: '通过独立 SSH 通道执行只读命令，约每 5 秒采样一次',
+  idle: '监控通过独立 SSH 通道执行只读命令，约每 5 秒采样一次',
   pending: '正在读取远程 Linux 主机…',
   waiting: '等待 SSH 连接就绪，请在终端完成登录',
   unavailable: '采集失败，请检查 SSH 连接和远程命令权限',
@@ -114,6 +121,8 @@ export function TerminalHostOverview({ sessionId, visible, hostLabel, initialVie
   const [state, setState] = useState<State>(initialView ? 'pending' : 'idle')
   const [history, setHistory] = useState<TerminalHostSample[]>([])
   const [expanded, setExpanded] = useState(initialView === 'details')
+  const [pendingPower, setPendingPower] = useState<TerminalPowerAction | null>(null)
+  const powerBusy = useRef(false)
   const detailsId = useId()
   const running = state === 'pending' || state === 'ok' || state === 'waiting'
 
@@ -133,6 +142,20 @@ export function TerminalHostOverview({ sessionId, visible, hostLabel, initialVie
     )
   }, [sessionId, visible, running])
 
+  async function requestPower(action: TerminalPowerAction): Promise<void> {
+    if (powerBusy.current) return
+    powerBusy.current = true
+    setPendingPower(action)
+    try {
+      await window.forgeDesk.requestTerminalPower(sessionId, action)
+    } catch (error) {
+      message.error(getErrorMessage(error, '远程主机电源请求失败'))
+    } finally {
+      powerBusy.current = false
+      setPendingPower(null)
+    }
+  }
+
   if (!visible) return null
   const sample = history.at(-1)
   const hasData = sample && (state === 'ok' || state === 'paused' || state === 'pending')
@@ -150,7 +173,7 @@ export function TerminalHostOverview({ sessionId, visible, hostLabel, initialVie
         {hasData ? <HostSummary sample={sample} /> : (
           <span className="host-message" role="status" title={messages[state]}>
             {state === 'idle' ? (
-              <>独立 SSH 通道执行只读命令<span> · 约每 5 秒采样一次</span></>
+              <>监控<span className="host-channel">通过独立 SSH 通道执行</span>只读<span className="host-channel">命令</span><span className="host-interval"> · 约每 5 秒采样一次</span></>
             ) : messages[state]}
           </span>
         )}
@@ -181,6 +204,23 @@ export function TerminalHostOverview({ sessionId, visible, hostLabel, initialVie
             <LayoutOutlined /> {expanded ? '收起' : '详情'}
           </button>
         )}
+        <div className="host-power-actions" role="group" aria-label="远程主机电源">
+          {powerControls.map(({ action, label, name, Icon }) => (
+            <button
+              key={action}
+              type="button"
+              className={`host-${action}`}
+              aria-label={name}
+              aria-busy={pendingPower === action}
+              title={pendingPower === action ? '正在处理请求…' : `${name}（需确认）`}
+              disabled={pendingPower !== null}
+              onClick={() => void requestPower(action)}
+            >
+              {pendingPower === action ? <LoadingOutlined aria-hidden /> : <Icon aria-hidden />}
+              <span className="host-power-label">{label}</span>
+            </button>
+          ))}
+        </div>
       </div>
       {hasData && expanded && <HostDetails history={history} hostLabel={hostLabel} id={detailsId} />}
     </>

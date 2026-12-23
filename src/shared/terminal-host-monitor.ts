@@ -1,3 +1,5 @@
+export type TerminalPowerAction = 'reboot' | 'poweroff'
+
 // Per live SSH session only. No opt-in is inherited by a new connection.
 export type TerminalMonitorView = 'summary' | 'details'
 
