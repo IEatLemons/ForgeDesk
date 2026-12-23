@@ -86,6 +86,7 @@ function managedTerminal(t: TestContext, spawnError?: Error) {
       t.after(host.dispose)
       return {
         command: host.command,
+        power: host.power,
         sample: () => {
           sampled.push(id)
           return host.sample()
@@ -186,6 +187,24 @@ describe('managed SSH terminals', () => {
     service.close(reopened.id)
     assert.deepEqual(disposed, ['api', 'web', 'api'])
     assert.deepEqual(service.list(), [])
+  })
+
+  it('exposes the original power target for live managed sessions only', { skip: process.platform === 'win32' }, t => {
+    const { service, spawned } = managedTerminal(t)
+    const local = service.create()
+    assert.equal(service.getPowerTarget(local.id), undefined)
+    const api = service.create({ remoteHostId: 'api', title: 'untrusted title' })
+    const original = service.getPowerTarget(api.id)
+    assert.equal(original?.label, 'api')
+    service.create({ remoteHostId: 'api', title: 'renamed' })
+    assert.equal(service.getPowerTarget(api.id), original)
+    spawned[1].pty.emitExit({ exitCode: 0 })
+    assert.equal(service.getPowerTarget(api.id), undefined)
+    const other = service.create({ remoteHostId: 'api' })
+    assert.notEqual(service.getPowerTarget(other.id), original)
+    service.close(other.id)
+    assert.equal(service.getPowerTarget(other.id), undefined)
+    service.close(local.id)
   })
 
   it('keeps the monitoring view only for the original live SSH session', t => {

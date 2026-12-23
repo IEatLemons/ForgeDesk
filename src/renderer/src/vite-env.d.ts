@@ -3257,6 +3257,7 @@ interface Window {
     onTerminalDocked: (handler: (selection: import('../../shared/terminal-window').TerminalWindowSelection) => void) => () => void
     onTerminalWindowRequest: (handler: (request: import('../../shared/terminal-window').TerminalOpenRequest) => void) => () => void
     setTerminalMonitorView: (id: string, view?: import('../../shared/terminal-host-monitor').TerminalMonitorView) => void
+    requestTerminalPower: (id: string, action: import('../../shared/terminal-host-monitor').TerminalPowerAction) => Promise<void>
     sampleTerminalHost: (id: string) => Promise<import('../../shared/terminal-host-monitor').TerminalHostSample>
     listTerminals: () => Promise<TerminalSessionSnapshot[]>
     openTerminal: (input?: TerminalCreateInput) => Promise<TerminalSession>

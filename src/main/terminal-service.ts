@@ -388,6 +388,11 @@ export class TerminalService {
     else delete record.session.monitorView
   }
 
+  getPowerTarget(sessionId: string) {
+    const record = this.sessions.get(sessionId)
+    return record?.session.remoteHostId && !record.session.exited ? record.host?.power : undefined
+  }
+
   async sampleHost(sessionId: string): Promise<TerminalHostSample> {
     const { host } = this.getRecord(sessionId)
     if (!host) throw new Error('当前会话未连接远程主机')

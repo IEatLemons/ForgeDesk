@@ -80,11 +80,51 @@
   margin-left: auto;
 }
 
-.terminal-host-bar button:hover,
+.terminal-host-bar button:enabled:hover,
 .terminal-host-bar button[aria-expanded='true'],
 .terminal-host-bar .host-status:is([data-state='idle'], [data-state='unavailable'], [data-state='unsupported']) ~ button {
   color: var(--primary);
   background: var(--terminal-remote-accent-soft);
+}
+
+.terminal-host-bar .host-power-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--terminal-panel-border);
+}
+
+.host-power-actions .host-reboot {
+  --power-color: var(--warning-text);
+  --power-background: var(--warning-soft-bg);
+}
+
+.host-power-actions .host-poweroff {
+  --power-color: var(--danger-text);
+  --power-background: var(--danger-soft-bg);
+}
+
+.host-power-actions button .anticon {
+  color: var(--power-color);
+  font-size: 14px;
+}
+
+.terminal-host-bar .host-power-actions button:enabled:hover,
+.host-power-actions button:focus-visible {
+  color: var(--power-color);
+  background: var(--power-background);
+}
+
+.host-power-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.host-power-actions button[aria-busy='true'] {
+  cursor: progress;
+  opacity: 1;
 }
 
 .terminal-host-bar button:focus-visible,
@@ -206,8 +246,11 @@
   font-weight: 500;
 }
 
-@container terminal-host (width < 820px) {
+@container terminal-host (width < 960px) {
   .host-summary .host-network { display: none; }
+}
+
+@container terminal-host (width < 820px) {
   .terminal-host-details {
     position: absolute;
     grid-column: 1 / -1;
@@ -218,19 +261,25 @@
   }
 }
 
-@container terminal-host (width < 600px) {
+@container terminal-host (width < 760px) {
   .host-summary .host-security,
-  .host-message > span { display: none; }
-}
-
-@container terminal-host (width < 470px) {
-  .host-summary .host-disk,
-  .terminal-host-bar button > .anticon { display: none; }
-  .terminal-host-bar { gap: 4px; padding: 0 6px; }
+  .host-message .host-interval { display: none; }
   .terminal-host-layout .host-summary { gap: 8px; }
 }
 
-@container terminal-host (width < 360px) {
+@container terminal-host (width < 640px) {
+  .host-power-label { display: none; }
+  .terminal-host-bar { gap: 4px; padding: 0 6px; }
+  .terminal-host-bar .host-power-actions { padding-left: 4px; }
+}
+
+@container terminal-host (width < 550px) {
+  .host-summary .host-disk,
+  .host-message .host-channel,
+  .terminal-host-bar > button > .anticon { display: none; }
+}
+
+@container terminal-host (width < 425px) {
   .terminal-host-layout .host-summary { display: none; }
   .terminal-host-layout .host-message { padding-left: 0; }
 }

@@ -533,6 +533,8 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   },
   setTerminalMonitorView: (id: string, view?: import('../shared/terminal-host-monitor').TerminalMonitorView) =>
     ipcRenderer.send('terminal:monitor-view', id, view),
+  requestTerminalPower: (id: string, action: import('../shared/terminal-host-monitor').TerminalPowerAction) =>
+    ipcRenderer.invoke('terminal:power', id, action),
   sampleTerminalHost: (id: string) => ipcRenderer.invoke('terminal:sample-host', id),
   listTerminals: () => ipcRenderer.invoke('terminal:list'),
   openTerminal: (input?: TerminalCreateInput) => ipcRenderer.invoke('terminal:create', input),

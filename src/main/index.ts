@@ -480,6 +480,8 @@ import {
 import { registerTerminalIpc } from './terminal-ipc'
 import { TerminalWindows } from './terminal-window'
 import { TerminalHostMonitor } from './terminal-host-monitor'
+import { TerminalPowerController } from './terminal-power'
+import { pathToFileURL } from 'node:url'
 import { TerminalService, type TerminalDataEvent, type TerminalExitEvent, type TerminalSession } from './terminal-service'
 import { createEmptyRemoteAlignment, parseRemoteAlignment, summarizeRemoteAlignment, type GitRemote, type RemoteAlignmentSummary } from './remote-alignment'
 import {
@@ -9274,6 +9276,19 @@ ipcMain.handle('terminal:remote-host:ssh-command', async (_event, hostId: string
 })
 
 registerTerminalIpc(ipcMain, terminalService)
+const terminalPower = new TerminalPowerController(id => terminalService.getPowerTarget(id))
+ipcMain.handle('terminal:power', async (event, id: unknown, action: unknown) => {
+  const owner = BrowserWindow.fromWebContents(event.sender)
+  const frame = event.senderFrame
+  if (!owner || !frame || frame !== event.sender.mainFrame) throw new Error('请从 ForgeDesk 终端操作')
+  const renderer = new URL(process.env.ELECTRON_RENDERER_URL || pathToFileURL(join(__dirname, '../renderer/index.html')).href)
+  const isCurrent = () => {
+    if (owner.isDestroyed() || event.sender.isDestroyed() || frame !== event.sender.mainFrame) return false
+    const source = new URL(frame.url)
+    return source.protocol === renderer.protocol && source.host === renderer.host && source.pathname === renderer.pathname
+  }
+  await terminalPower.request(id, action, async options => (await dialog.showMessageBox(owner, options)).response, isCurrent)
+})
 ipcMain.on('terminal:monitor-view', (_event, id, view) => terminalService.setMonitorView(id, view))
 ipcMain.handle('terminal:sample-host', (_event, sessionId: string) => terminalService.sampleHost(sessionId))
 

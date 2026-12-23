@@ -2,7 +2,8 @@ import { execFile, type ExecFileOptionsWithStringEncoding } from 'node:child_pro
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { TerminalHostSample } from '../shared/terminal-host-monitor.js'
+import type { TerminalHostSample, TerminalPowerAction } from '../shared/terminal-host-monitor.js'
+import type { PowerResult, TerminalPowerTarget } from './terminal-power.js'
 import type { TerminalRemoteHostRecord } from './terminal-remote-shortcuts.js'
 
 type Security = TerminalHostSample['security']
@@ -15,6 +16,7 @@ type ProbeRunner = (
 ) => void
 
 export type TerminalHostSession = {
+  power?: TerminalPowerTarget
   command: { file: string; args: string[] }
   sample: () => Promise<TerminalHostSample>
   dispose: () => void
@@ -48,7 +50,7 @@ function connectionArgs({ host, username, port, identityFile }: TerminalRemoteHo
   return [...args, '--', address]
 }
 
-// Only these fixed commands run remotely. Each line contains an allowlisted metric, never raw config or logs.
+// Monitoring runs only these fixed, read-only commands. Each line contains an allowlisted metric, never raw config or logs.
 const resources = String.raw`
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 exec 2>/dev/null
@@ -84,8 +86,7 @@ done
   END {if ($0=="FD_JOURNAL_END" && NR>1 && NR<=10001) print "failed",n+0}'
 `
 
-function probeArgs(socket: string, securityDue: boolean): string[] {
-  const script = resources + (securityDue ? checks : '') + 'echo FD_END'
+function multiplexArgs(socket: string, script: string): string[] {
   return [
     '-F', '/dev/null', '-S', socket, '-T', '-n', '-a', '-x',
     '-o', 'ControlMaster=no', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
@@ -95,6 +96,57 @@ function probeArgs(socket: string, securityDue: boolean): string[] {
     '-o', 'ProxyCommand=/bin/false', '--', 'forgedesk.invalid',
     `sh -c '${script.replaceAll("'", "'\\''")}'`
   ]
+}
+
+function probeArgs(socket: string, securityDue: boolean): string[] {
+  return multiplexArgs(socket, resources + (securityDue ? checks : '') + 'echo FD_END')
+}
+
+function powerScript(action: TerminalPowerAction): string {
+  if (action !== 'reboot' && action !== 'poweroff') throw new Error('不支持此电源操作')
+  // Only literal verbs enter this fixed script. Never read from the user's terminal.
+  return `
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+exec 2>/dev/null
+if [ "$(uname -s)" != Linux ] || [ ! -d /run/systemd/system ]; then echo FD_POWER_UNSUPPORTED; exit 0; fi
+ctl=/usr/bin/systemctl
+if [ ! -x "$ctl" ]; then ctl=/bin/systemctl; fi
+if [ ! -x "$ctl" ]; then echo FD_POWER_UNSUPPORTED; exit 0; fi
+set -- "$ctl" --no-ask-password --no-block ${action}
+if [ "$(id -u)" != 0 ]; then set -- sudo -n -- "$@"; fi
+if "$@" >/dev/null; then echo FD_POWER_SUBMITTED; else echo FD_POWER_DENIED; fi
+`
+}
+
+// Snapshot the saved SSH endpoint at login. Later edits to a shortcut or tab title
+// cannot redirect the action or change the address in the native confirmation.
+function powerTarget(
+  host: TerminalRemoteHostRecord, socket: string, signal: AbortSignal, run: ProbeRunner
+): TerminalPowerTarget {
+  const label = host.name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim().slice(0, 80) || '远程主机'
+  const destination = host.username ? host.username + '@' + host.host : host.host
+  const address = host.port === 22 ? destination : destination + '  ·  SSH ' + host.port
+  const ready = () => !signal.aborted && existsSync(socket)
+  return {
+    label, address, ready,
+    async send(action) {
+      if (!ready()) throw new Error('SSH 连接已经断开')
+      const args = multiplexArgs(socket, powerScript(action))
+      return new Promise<PowerResult>(resolve => {
+        run('ssh', args, {
+          encoding: 'utf8', timeout: 10_000, maxBuffer: 4096, killSignal: 'SIGKILL', signal, shell: false
+        }, (error, stdout) => {
+          if (error) return resolve('unknown')
+          switch (stdout.trim().split(/\r?\n/).at(-1)) {
+            case 'FD_POWER_SUBMITTED': return resolve('submitted')
+            case 'FD_POWER_DENIED': return resolve('denied')
+            case 'FD_POWER_UNSUPPORTED': return resolve('unsupported')
+            default: return resolve('unknown')
+          }
+        })
+      })
+    }
+  }
 }
 
 function emptySample(status: TerminalHostSample['status'], sampledAt: number): TerminalHostSample {
@@ -242,6 +294,7 @@ export class TerminalHostMonitor {
     }
     return {
       command,
+      power: powerTarget(host, socket, controller.signal, this.run),
       sample: () => {
         const now = this.now()
         if (controller.signal.aborted) return Promise.resolve(emptySample('unavailable', now))

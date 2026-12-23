@@ -85,6 +85,7 @@ describe('terminal host connection', () => {
     const session = new TerminalHostMonitor(() => assert.fail(), Date.now, 'win32')
       .prepare({ ...host, host: 'user@server', username: '', port: 22, identityFile: '' })
     assert.deepEqual(session.command, { file: 'ssh', args: ['-l', 'user', '--', 'server'] })
+    assert.equal(session.power, undefined)
     assert.equal((await session.sample()).status, 'unsupported')
     session.dispose()
   })
@@ -110,6 +111,67 @@ describe('per-session OpenSSH monitoring', { skip: process.platform === 'win32' 
     assert.equal(existsSync(dirname(socket)), false)
     assert.equal(existsSync(dirname(socketFor(other))), true)
     assert.equal((await session.sample()).status, 'unavailable')
+  })
+
+  it('offers no usable power action before login or after socket disposal', async t => {
+    const saved = { ...host }
+    const session = new TerminalHostMonitor(() => assert.fail('unexpected subprocess')).prepare(saved)
+    t.after(session.dispose)
+    assert.ok(session.power)
+    saved.name = 'Changed'
+    saved.host = 'edited.test'
+    assert.equal(session.power.label, host.name)
+    assert.ok(session.power.address.includes('ops@example.test'))
+    assert.ok(session.power.address.includes('2202'))
+    assert.equal(session.power.ready(), false)
+    await assert.rejects(session.power.send('poweroff'), /断开/)
+    session.dispose()
+    assert.equal(session.power.ready(), false)
+    await assert.rejects(session.power.send('reboot'), /断开/)
+  })
+
+  it('sends only allowlisted actions via the exact SSH control socket, never a shell or a new login', async t => {
+    const { session, calls, socket } = fixture(t)
+    const target = session.power!
+    assert.equal(target.ready(), true)
+    await assert.rejects(target.send('suspend' as 'poweroff'))
+    assert.equal(calls.length, 0)
+    for (const [index, action] of (['reboot', 'poweroff'] as const).entries()) {
+      const pending = target.send(action)
+      const [file, args, options, done] = calls[index]
+      assert.equal(file, 'ssh')
+      assert.deepEqual(args.slice(0, 4), ['-F', '/dev/null', '-S', socket])
+      assert.equal(args.at(-2), 'forgedesk.invalid')
+      for (const flag of ['ControlMaster=no', 'BatchMode=yes', 'ProxyCommand=/bin/false', '-T', '-n', '-a', '-x']) {
+        assert.ok(args.includes(flag))
+      }
+      assert.equal(options.shell, false)
+      assert.equal(options.timeout, 10_000)
+      assert.ok(args.at(-1)?.includes('--no-ask-password --no-block ' + action + '\n'))
+      assert.match(args.at(-1)!, /sudo -n --/)
+      assert.doesNotMatch(args.join(' '), /example\.test|operator|private note|--force|journalctl/)
+      done(null, 'login banner\nFD_POWER_SUBMITTED\n')
+      assert.equal(await pending, 'submitted')
+    }
+    assert.equal(calls.length, 2)
+  })
+
+  it('distinguishes refusal, unsupported systems and missing acknowledgements without retry', async t => {
+    const { session, calls } = fixture(t)
+    for (const [out, status] of [
+      ['FD_POWER_DENIED', 'denied'], ['FD_POWER_UNSUPPORTED', 'unsupported'], ['banner', 'unknown']
+    ]) {
+      const pending = session.power!.send('reboot')
+      calls.at(-1)![3](null, out)
+      assert.equal(await pending, status)
+    }
+    const pending = session.power!.send('poweroff')
+    const [, , options, done] = calls.at(-1)!
+    session.dispose()
+    assert.equal(options.signal?.aborted, true)
+    done(new Error('SSH connection lost'), '')
+    assert.equal(await pending, 'unknown')
+    assert.equal(calls.length, 4)
   })
 
   it('uses only the original socket, no real target, credentials, fallback transport or forwarding', async t => {
