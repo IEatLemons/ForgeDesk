@@ -37,6 +37,20 @@ export type MonitorSample = MonitorPoint & {
   disk_error: string | null
 }
 
+export const diskSampleMaxAge = 35 * 60_000
+
+export function projectDiskUsage(sample: MonitorSample | null, now = Date.now()) {
+  const disk = sample?.disk
+  if (!disk) return null
+  // CPU and memory can keep updating while the collector retains an older disk sample.
+  return {
+    bytes: disk.project_directory_bytes + disk.container_log_bytes,
+    at: disk.at,
+    stale: Boolean(sample.disk_error) || now - Date.parse(disk.at) > diskSampleMaxAge,
+    partial: disk.unavailable_services.length > 0
+  }
+}
+
 export type MonitorHistory = {
   sourceId: string
   composeProject: string

@@ -6,7 +6,7 @@ import ReactECharts from 'echarts-for-react'
 import type { EChartsOption } from 'echarts'
 import { useCallback, useEffect, useState } from 'react'
 import {
-  monitorRanges, type MonitorBinding, type MonitorHistory, type MonitorOverview,
+  diskSampleMaxAge, monitorRanges, projectDiskUsage, type MonitorBinding, type MonitorHistory, type MonitorOverview,
   type MonitorRange, type MonitorSnapshot
 } from '../../shared/project-monitor'
 
@@ -45,7 +45,7 @@ function diskSeries(history: MonitorHistory, field: 'project_directory_bytes' | 
     seen.add(disk.at)
     const at = Date.parse(disk.at)
     const previous = points.at(-1)
-    if (previous && at - previous[0] > 35 * 60 * 1000) points.push([previous[0] + 15 * 60 * 1000, null])
+    if (previous && at - previous[0] > diskSampleMaxAge) points.push([previous[0] + 15 * 60 * 1000, null])
     points.push([at, disk[field] / mib])
   }
   return points
@@ -118,7 +118,7 @@ function MonitorDetails({ target, onLatest }: { target: MonitorOverview; onLates
 
   const { latest, history, error } = result
   const stale = latest && Date.now() - Date.parse(latest.at) > 180_000
-  const diskStale = latest?.disk && Date.now() - Date.parse(latest.disk.at) > 35 * 60_000
+  const disk = projectDiskUsage(latest)
   return <Space direction="vertical" size={14} style={{ width: '100%' }}>
     <Card size="small" title="当前用量" extra={<Button icon={<ReloadOutlined />} loading={loading} onClick={() => setRefreshCount(count => count + 1)}>刷新</Button>}>
       <Row gutter={[16, 12]}>
@@ -131,7 +131,8 @@ function MonitorDetails({ target, onLatest }: { target: MonitorOverview; onLates
         <Typography.Text type="secondary">采样时间 {time(latest?.at)}</Typography.Text>
         <Typography.Text type="secondary">磁盘更新 {time(latest?.disk?.at)}</Typography.Text>
         {stale ? <Tag color="warning">采样已停更</Tag> : null}
-        {diskStale || latest?.disk_error ? <Tag color="warning">磁盘数据待更新</Tag> : null}
+        {disk?.stale || latest?.disk_error ? <Tag color="warning">磁盘数据待更新</Tag> : null}
+        {disk?.partial && <Tag>部分统计</Tag>}
       </Space>
     </Card>
     {error ? <Alert showIcon type="warning" message={error} description={latest ? '当前显示上次成功读取的样本。' : undefined} /> : null}

@@ -1,7 +1,7 @@
 import { ReloadOutlined } from '@ant-design/icons'
-import { Alert, Button, Card, Col, Empty, Progress, Row, Segmented, Select, Space, Statistic, Table, Tag, Typography } from 'antd'
+import { Alert, Button, Card, Col, Empty, Progress, Row, Segmented, Select, Space, Statistic, Table, Tag, Tooltip, Typography } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { MonitorOverview, ServerMonitorSample, ServerMonitorSnapshot } from '../../shared/project-monitor'
+import { projectDiskUsage, type MonitorOverview, type ServerMonitorSample, type ServerMonitorSnapshot } from '../../shared/project-monitor'
 import { MonitoringConfig } from './monitoring-config'
 import { ProjectMonitorPanel } from './project-monitor-panel'
 import { globalPage, MONITOR_PAGES, type AppRoute, type GlobalRoute, type MonitorPage } from './workspace-navigation'
@@ -61,11 +61,24 @@ function HostUsage({ sample }: { sample: ServerMonitorSample }): JSX.Element {
   </Row>
 }
 
+function ProjectDiskCell({ latest }: Pick<MonitorOverview, 'latest'>): JSX.Element {
+  const usage = projectDiskUsage(latest)
+  if (!usage) return <Typography.Text type="secondary">{latest?.disk_error ? '采样失败' : noValue}</Typography.Text>
+  return <Space direction="vertical" size={0}>
+    <Space size={6} wrap>
+      {bytes(usage.bytes)}
+      {usage.stale && <Tag color="warning">上次采样</Tag>}
+      {usage.partial && <Tag>部分统计</Tag>}
+    </Space>
+    <Typography.Text type="secondary"><time dateTime={usage.at}>{date(usage.at)}</time></Typography.Text>
+  </Space>
+}
+
 function ProjectTable({ targets, projects, hosts, navigate }: {
   targets: MonitorOverview[]; projects: Project[]; hosts: Host[]; navigate: (route: GlobalRoute) => void
 }): JSX.Element {
   return <Table<MonitorOverview> size="small" rowKey={item => item.binding.id} pagination={{ pageSize: 8, hideOnSinglePage: true }}
-    dataSource={targets} locale={{ emptyText: '没有已接入的项目' }}
+    dataSource={targets} scroll={{ x: 900 }} locale={{ emptyText: '没有已接入的项目' }}
     columns={[
       { title: '项目', render: (_, row) => <Button type="link" style={{ paddingInline: 0 }} onClick={() => navigate({
         ...globalPage('monitoring', 'projects'), projectFilter: row.binding.projectId, entityId: row.binding.id
@@ -74,7 +87,11 @@ function ProjectTable({ targets, projects, hosts, navigate }: {
       { title: '服务器', render: (_, row) => hosts.find(host => host.id === row.binding.hostId)?.name ?? noValue },
       { title: 'CPU', render: (_, row) => cpu(row.latest?.cpu_avg_vcpu) },
       { title: '内存', render: (_, row) => bytes(row.latest?.memory_bytes) },
-      { title: '采样时间', render: (_, row) => <Space wrap>{date(row.latest?.at)}{row.latest && !fresh(row.latest.at) ? <Tag color="warning">缓存</Tag> : null}</Space> }
+      {
+        title: <Tooltip title="项目目录与容器日志合计，下方为磁盘采样时间">项目磁盘</Tooltip>,
+        width: 210, render: (_, row) => <ProjectDiskCell latest={row.latest} />
+      },
+      { title: 'CPU / 内存采样时间', render: (_, row) => <Space wrap>{date(row.latest?.at)}{row.latest && !fresh(row.latest.at) ? <Tag color="warning">缓存</Tag> : null}</Space> }
     ]} />
 }
 
@@ -86,8 +103,10 @@ function MonitorDashboard({ monitoring, targets, servers, projects, hosts, navig
   const coverage = live.length + ' / ' + targets.length + ' 个部署有近期样本'
   const cpuSamples = live.map(row => row.latest?.cpu_avg_vcpu).filter((value): value is number => value != null)
   const memorySamples = live.map(row => row.latest?.memory_bytes).filter((value): value is number => value != null)
-  const disks = targets.flatMap(({ latest }) => latest?.disk && fresh(latest.disk.at, 35 * interval)
-    ? [latest.disk.project_directory_bytes + latest.disk.container_log_bytes] : [])
+  const disks = targets.flatMap(({ latest }) => {
+    const disk = projectDiskUsage(latest)
+    return disk && !disk.stale && !disk.partial ? [disk.bytes] : []
+  })
   const sum = (values: number[]) => values.length ? values.reduce((total, value) => total + value, 0) : null
   const containerCount = live.length && live.every(row => !row.latest?.unavailable_services.length)
     ? live.reduce((total, row) => total + (row.latest?.containers.length ?? 0), 0) : noValue

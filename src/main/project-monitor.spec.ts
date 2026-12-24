@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { ProjectMonitorService, parseMonitorHistory, parseServerMonitorSample, projectMonitorSshArgs, serverMonitorSshArgs } from './project-monitor.js'
+import { projectDiskUsage } from '../shared/project-monitor.js'
 
 const host = { host: 'server.test', username: 'ubuntu', port: 22, identityFile: '' }
 const at = '2026-12-23T01:27:01+00:00'
@@ -68,6 +69,23 @@ test('monitor payload preserves missing values and rejects another project or so
     entry.compose_project = 'foreign'
     assert.throws(() => parseMonitorHistory(JSON.stringify(changed), 'macmini-data', sourceA))
   }
+})
+
+test('project disk usage uses its own timestamp and preserves zero, partial and failed samples', () => {
+  const sample = parseMonitorHistory(payload('db', sourceA, 'worker', 1024), 'db').latest!
+  const now = Date.parse(sample.at)
+  assert.equal(projectDiskUsage(sample, now), null)
+  sample.disk = {
+    at: new Date(now - 35 * 60_000).toISOString(),
+    project_directory_bytes: 1024, container_log_bytes: 256, unavailable_services: []
+  }
+  assert.deepEqual(projectDiskUsage(sample, now), {
+    bytes: 1280, at: sample.disk.at, stale: false, partial: false
+  })
+  assert.equal(projectDiskUsage(sample, now + 1)?.stale, true)
+  assert.equal(projectDiskUsage({ ...sample, disk_error: 'TimeoutExpired' }, now)?.stale, true)
+  sample.disk = { at, project_directory_bytes: 0, container_log_bytes: 0, unavailable_services: ['worker'] }
+  assert.deepEqual(projectDiskUsage(sample, now), { bytes: 0, at, stale: false, partial: true })
 })
 
 test('two projects on the same SSH host have isolated history and cache', async () => {
