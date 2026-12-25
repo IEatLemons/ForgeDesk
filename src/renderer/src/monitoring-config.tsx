@@ -141,12 +141,16 @@ export function MonitoringConfig({ projects }: { projects: ProjectOption[] }): J
     <Card size="small" title="项目绑定" extra={<Button type="primary" size="small" icon={<PlusOutlined />} disabled={!hosts.length}
       onClick={() => setBindingEditor({})}>接入项目</Button>}>
       <Table<MonitorOverview> size="small" rowKey={row => row.binding.id} loading={loading} dataSource={targets}
-        locale={{ emptyText: '暂无项目绑定' }} pagination={{ pageSize: 8, hideOnSinglePage: true }} scroll={{ x: 620 }}
+        locale={{ emptyText: '暂无项目绑定' }} pagination={{ pageSize: 8, hideOnSinglePage: true }} scroll={{ x: 800 }}
         columns={[
           { title: '项目', render: (_, { binding }) => projects.find(project => project.id === binding.projectId)?.name ?? binding.composeProject },
           { title: '环境', render: (_, { binding }) => binding.environment },
           { title: '服务器', render: (_, { binding }) => hosts.find(host => host.id === binding.hostId)?.name ?? '连接已移除' },
           { title: 'Compose 项目', render: (_, { binding }) => <Typography.Text code>{binding.composeProject}</Typography.Text> },
+          { title: '分组', render: (_, { binding }) => <Button type="link" size="small"
+            style={{ paddingInline: 0 }} onClick={() => setBindingEditor({ binding })}>
+            {binding.groupName == null ? '自动分组' : binding.groupName || '独立显示'}
+          </Button> },
           { title: '操作', render: (_, { binding }) => <MonitorBindingActions id={binding.id}
             onEdit={() => setBindingEditor({ binding })} onUnbound={load} /> }
         ]} />

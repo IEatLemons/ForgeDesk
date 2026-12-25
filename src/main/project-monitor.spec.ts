@@ -145,7 +145,9 @@ test('bind edits, source changes, and unbinding preserve ownership of project sa
     await service.refresh({ id: first.id, range: '7d' })
 
     offline = true
-    const edited = await service.update({ ...input, id: first.id, environment: 'staging' })
+    const edited = await service.update({ ...input, id: first.id, environment: 'staging', groupName: ' 核心 ' })
+    assert.equal(service.list()[0].binding.groupName, '核心')
+    await assert.rejects(service.update({ ...edited, groupName: '  ' }), /组名/)
     assert.equal(edited.environment, 'staging')
     assert.equal(service.read({ id: edited.id, range: '7d' }).latest?.memory_bytes, 2048)
     await assert.rejects(service.update({ ...edited, composeProject: 'second-stack' }), /SSH offline/)
@@ -170,6 +172,34 @@ test('bind edits, source changes, and unbinding preserve ownership of project sa
     assert.throws(() => service.read({ id: moved.id, range: '24h' }))
     const rebound = await service.save({ ...input, projectId: 'app-b', composeProject: 'second-stack' })
     assert.equal(service.read({ id: rebound.id, range: '24h' }).latest?.containers[0]?.service, 'worker')
+  } finally {
+    db.close()
+  }
+})
+
+test('existing bindings migrate to automatic grouping and retain saved display choices', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY);
+      INSERT INTO projects VALUES ('app');
+      CREATE TABLE project_monitor_bindings (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, host_id TEXT NOT NULL,
+        compose_project TEXT NOT NULL, environment TEXT NOT NULL, source_id TEXT NOT NULL UNIQUE,
+        UNIQUE (host_id, compose_project)
+      );
+      INSERT INTO project_monitor_bindings VALUES ('old', 'app', 'server', 'api', '生产', 'original');
+    `)
+    const service = new ProjectMonitorService(() => db, () => host, async () => { throw new Error('unexpected SSH') })
+    const binding = service.list()[0].binding
+    assert.equal(binding.groupName, null)
+    await service.update({ ...binding, groupName: '' })
+    assert.equal(service.list()[0].binding.groupName, '')
+    await service.update({ ...binding, groupName: undefined, environment: '生产 · 应用' })
+    assert.equal(service.list()[0].binding.groupName, '')
+    await service.update({ ...binding, groupName: null })
+    assert.equal(service.list()[0].binding.groupName, null)
+    assert.equal(service.list()[0].binding.sourceId, 'original')
   } finally {
     db.close()
   }

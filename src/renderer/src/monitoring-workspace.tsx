@@ -2,12 +2,12 @@ import { ReloadOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Col, Empty, Progress, Row, Segmented, Select, Space, Statistic, Table, Tag, Tooltip, Typography } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { projectDiskUsage, type MonitorOverview, type ServerMonitorSample, type ServerMonitorSnapshot } from '../../shared/project-monitor'
+import { endpoint, projectRows, type Host, type ProjectRow } from './monitoring-project-rows'
 import { MonitoringConfig } from './monitoring-config'
 import { ProjectMonitorPanel } from './project-monitor-panel'
 import { globalPage, MONITOR_PAGES, type AppRoute, type GlobalRoute, type MonitorPage } from './workspace-navigation'
 
 type Project = { id: string; name: string; archivedAt?: string | null }
-type Host = { id: string; name: string; host: string; port: number }
 type ServerRow = { host: Host; snapshot?: ServerMonitorSnapshot }
 const interval = 60_000
 const noValue = '—'
@@ -17,7 +17,6 @@ const percent = (n?: number) => n == null ? noValue : n.toFixed(1) + '%'
 const date = (at?: string) => at ? new Date(at).toLocaleString() : noValue
 const fresh = (at?: string, maxAge = 3 * interval) => Boolean(at && Date.now() - Date.parse(at) <= maxAge)
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
-const endpoint = (host: Host) => JSON.stringify([host.host.toLowerCase(), host.port])
 const usage = (used: number, total: number) => Math.round(used / total * 100)
 
 function collapseHosts(hosts: Host[], targets: MonitorOverview[]): Host[] {
@@ -61,9 +60,8 @@ function HostUsage({ sample }: { sample: ServerMonitorSample }): JSX.Element {
   </Row>
 }
 
-function ProjectDiskCell({ latest }: Pick<MonitorOverview, 'latest'>): JSX.Element {
-  const usage = projectDiskUsage(latest)
-  if (!usage) return <Typography.Text type="secondary">{latest?.disk_error ? '采样失败' : noValue}</Typography.Text>
+function ProjectDiskCell({ disk: usage, diskError }: Pick<ProjectRow, 'disk' | 'diskError'>): JSX.Element {
+  if (!usage) return <Typography.Text type="secondary">{diskError ? '采样失败' : noValue}</Typography.Text>
   return <Space direction="vertical" size={0}>
     <Space size={6} wrap>
       {bytes(usage.bytes)}
@@ -77,21 +75,32 @@ function ProjectDiskCell({ latest }: Pick<MonitorOverview, 'latest'>): JSX.Eleme
 function ProjectTable({ targets, projects, hosts, navigate }: {
   targets: MonitorOverview[]; projects: Project[]; hosts: Host[]; navigate: (route: GlobalRoute) => void
 }): JSX.Element {
-  return <Table<MonitorOverview> size="small" rowKey={item => item.binding.id} pagination={{ pageSize: 8, hideOnSinglePage: true }}
-    dataSource={targets} scroll={{ x: 900 }} locale={{ emptyText: '没有已接入的项目' }}
+  return <Table<ProjectRow> size="small" rowKey="key" pagination={{ pageSize: 8, hideOnSinglePage: true }}
+    dataSource={projectRows(targets, projects, hosts)} scroll={{ x: 900 }} locale={{ emptyText: '没有已接入的项目' }}
+    expandable={{ expandRowByClick: true }}
+    onRow={row => row.children ? { style: { cursor: 'pointer' } } : {}}
     columns={[
-      { title: '项目', render: (_, row) => <Button type="link" style={{ paddingInline: 0 }} onClick={() => navigate({
-        ...globalPage('monitoring', 'projects'), projectFilter: row.binding.projectId, entityId: row.binding.id
-      })}>{projects.find(project => project.id === row.binding.projectId)?.name ?? row.binding.composeProject}</Button> },
-      { title: '环境', render: (_, row) => row.binding.environment },
-      { title: '服务器', render: (_, row) => hosts.find(host => host.id === row.binding.hostId)?.name ?? noValue },
-      { title: 'CPU', render: (_, row) => cpu(row.latest?.cpu_avg_vcpu) },
-      { title: '内存', render: (_, row) => bytes(row.latest?.memory_bytes) },
+      { title: '项目', render: (_, row) => row.children
+        ? <Space size={8}><Typography.Text strong>{row.name}</Typography.Text><Tag>{row.children.length} 个部署</Tag></Space>
+        : <Button type="link" style={{ paddingInline: 0 }} onClick={event => {
+          event.stopPropagation()
+          navigate({
+            ...globalPage('monitoring', 'projects'), projectFilter: row.projectId, entityId: row.bindingId
+          })
+        }}>{row.name}</Button> },
+      { title: '环境', dataIndex: 'environment' },
+      { title: '服务器', render: (_, row) => row.hostName ?? noValue },
+      { title: 'CPU', render: (_, row) => cpu(row.cpu) },
+      { title: '内存', render: (_, row) => bytes(row.memory) },
       {
         title: <Tooltip title="项目目录与容器日志合计，下方为磁盘采样时间">项目磁盘</Tooltip>,
-        width: 210, render: (_, row) => <ProjectDiskCell latest={row.latest} />
+        width: 210, render: (_, row) => <ProjectDiskCell {...row} />
       },
-      { title: 'CPU / 内存采样时间', render: (_, row) => <Space wrap>{date(row.latest?.at)}{row.latest && !fresh(row.latest.at) ? <Tag color="warning">缓存</Tag> : null}</Space> }
+      { title: 'CPU / 内存采样时间', render: (_, row) => <Space wrap>
+        {date(row.at)}
+        {row.at && !fresh(row.at) && <Tag color="warning">缓存</Tag>}
+        {row.partial && row.at && <Tag>部分统计</Tag>}
+      </Space> }
     ]} />
 }
 

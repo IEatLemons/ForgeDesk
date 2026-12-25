@@ -9293,7 +9293,10 @@ ipcMain.on('terminal:monitor-view', (_event, id, view) => terminalService.setMon
 ipcMain.handle('terminal:sample-host', (_event, sessionId: string) => terminalService.sampleHost(sessionId))
 
 const projectMonitor = new ProjectMonitorService(
-  () => getDatabase(),
+  () => ({
+    exec: sql => getDatabase().exec(sql),
+    prepare: sql => getDatabase().prepare<(string | null)[]>(sql)
+  }),
   id => listTerminalRemoteHostRecords(getDatabase()).find(host => host.id === id),
   args => withSavedSshPassphrases(env => runProjectMonitorSsh(args, env))
 )

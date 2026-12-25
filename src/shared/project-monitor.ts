@@ -6,6 +6,8 @@ export type MonitorBindingInput = {
   hostId: string
   composeProject: string
   environment: string
+  // null or omitted uses automatic grouping, an empty string keeps the deployment separate.
+  groupName?: string | null
 }
 
 export type MonitorBinding = MonitorBindingInput & { id: string; sourceId: string }

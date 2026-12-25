@@ -15,7 +15,7 @@ type Database = {
   prepare(sql: string): {
     get(...params: string[]): unknown
     all(...params: string[]): unknown[]
-    run(...params: string[]): unknown
+    run(...params: (string | null)[]): unknown
   }
 }
 type Host = Pick<TerminalRemoteHostRecord, 'host' | 'port' | 'username' | 'identityFile'>
@@ -172,7 +172,7 @@ export function migrateProjectMonitor(db: Database): void {
     CREATE TABLE IF NOT EXISTS project_monitor_bindings (
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       host_id TEXT NOT NULL, compose_project TEXT NOT NULL, environment TEXT NOT NULL,
-      source_id TEXT NOT NULL UNIQUE,
+      source_id TEXT NOT NULL UNIQUE, group_name TEXT,
       UNIQUE (host_id, compose_project)
     );
     CREATE TABLE IF NOT EXISTS project_monitor_cache (
@@ -181,9 +181,12 @@ export function migrateProjectMonitor(db: Database): void {
       PRIMARY KEY (binding_id, range_key)
     );
   `)
+  if (!db.prepare("SELECT name FROM pragma_table_info('project_monitor_bindings') WHERE name = 'group_name'").get()) {
+    db.exec('ALTER TABLE project_monitor_bindings ADD COLUMN group_name TEXT')
+  }
 }
 
-const bindingFields = 'id, project_id AS projectId, host_id AS hostId, compose_project AS composeProject, environment, source_id AS sourceId'
+const bindingFields = 'id, project_id AS projectId, host_id AS hostId, compose_project AS composeProject, environment, source_id AS sourceId, group_name AS groupName'
 
 export class ProjectMonitorService {
   private inflight = new Map<string, Promise<MonitorSnapshot>>()
@@ -219,10 +222,15 @@ export class ProjectMonitorService {
   private input(raw: MonitorBindingInput): MonitorBindingInput {
     if (!raw || typeof raw.projectId !== 'string' || typeof raw.hostId !== 'string'
       || typeof raw.composeProject !== 'string' || typeof raw.environment !== 'string') throw new Error('请输入监控绑定')
+    if (raw.groupName != null && (typeof raw.groupName !== 'string' || raw.groupName.length > 64 ||
+      (raw.groupName !== '' && !raw.groupName.trim()))) throw new Error('请填写有效的监控组名')
     const input = { ...raw, composeProject: raw.composeProject.trim(), environment: raw.environment.trim() }
     if (!projectPattern.test(input.composeProject) || !input.environment || input.environment.length > 64) throw new Error('请填写有效的环境名称和 Compose 项目标识')
     if (!this.db().prepare('SELECT id FROM projects WHERE id = ?').get(input.projectId)) throw new Error('请选择已有的 ForgeDesk 项目')
-    return { projectId: input.projectId, hostId: input.hostId, composeProject: input.composeProject, environment: input.environment }
+    return {
+      projectId: input.projectId, hostId: input.hostId, composeProject: input.composeProject,
+      environment: input.environment, groupName: input.groupName?.trim() ?? null
+    }
   }
 
   private async fetch(hostId: string, project: string, range: MonitorRange, sourceId?: string): Promise<MonitorHistory> {
@@ -277,8 +285,8 @@ export class ProjectMonitorService {
     const binding = { ...input, id: randomUUID(), sourceId: history.sourceId }
     this.mutate(db => {
       this.assertAvailable(db, binding)
-      db.prepare('INSERT INTO project_monitor_bindings (id, project_id, host_id, compose_project, environment, source_id) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(binding.id, binding.projectId, binding.hostId, binding.composeProject, binding.environment, binding.sourceId)
+      db.prepare('INSERT INTO project_monitor_bindings (id, project_id, host_id, compose_project, environment, source_id, group_name) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(binding.id, binding.projectId, binding.hostId, binding.composeProject, binding.environment, binding.sourceId, binding.groupName ?? null)
       this.cache(binding.id, '24h', history)
     })
     return binding
@@ -289,13 +297,16 @@ export class ProjectMonitorService {
     const before = this.binding(raw.id)
     const sameEndpoint = input.hostId === before.hostId && input.composeProject === before.composeProject
     const history = sameEndpoint ? null : await this.fetch(input.hostId, input.composeProject, '24h')
-    const next: MonitorBinding = { ...input, id: before.id, sourceId: history?.sourceId ?? before.sourceId }
+    const next: MonitorBinding = {
+      ...input, id: before.id, sourceId: history?.sourceId ?? before.sourceId,
+      groupName: raw.groupName === undefined ? before.groupName : input.groupName
+    }
     this.mutate(db => {
       const current = this.binding(before.id)
       if (JSON.stringify(current) !== JSON.stringify(before)) throw new Error('绑定已更新，请刷新后重试')
       this.assertAvailable(db, next)
-      db.prepare('UPDATE project_monitor_bindings SET project_id = ?, host_id = ?, compose_project = ?, environment = ?, source_id = ? WHERE id = ?')
-        .run(next.projectId, next.hostId, next.composeProject, next.environment, next.sourceId, next.id)
+      db.prepare('UPDATE project_monitor_bindings SET project_id = ?, host_id = ?, compose_project = ?, environment = ?, source_id = ?, group_name = ? WHERE id = ?')
+        .run(next.projectId, next.hostId, next.composeProject, next.environment, next.sourceId, next.groupName ?? null, next.id)
       if (next.sourceId !== before.sourceId || next.composeProject !== before.composeProject) {
         db.prepare('DELETE FROM project_monitor_cache WHERE binding_id = ?').run(next.id)
       }

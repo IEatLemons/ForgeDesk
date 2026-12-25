@@ -1,10 +1,11 @@
-import { Alert, Button, Form, Input, Modal, Select, Space } from 'antd'
+import { Alert, Button, Form, Input, Modal, Segmented, Select, Space } from 'antd'
 import { useState } from 'react'
 import { getErrorMessage } from './error-messages'
 import type { MonitorBinding, MonitorBindingInput } from '../../shared/project-monitor'
 
 type ProjectOption = { id: string; name: string; archivedAt?: string | null }
 type HostOption = { id: string; name: string }
+type BindingForm = MonitorBindingInput & { groupMode: 'auto' | 'named' | 'separate' }
 
 export function MonitorBindingDialog({ binding, projects, hosts, initialProjectId, onClose, onSaved }: {
   binding?: MonitorBinding
@@ -14,11 +15,15 @@ export function MonitorBindingDialog({ binding, projects, hosts, initialProjectI
   onClose: () => void
   onSaved: (binding: MonitorBinding) => void
 }): JSX.Element {
-  const [form] = Form.useForm<MonitorBindingInput>()
+  const [form] = Form.useForm<BindingForm>()
+  const groupMode = Form.useWatch('groupMode', form)
   const [working, setWorking] = useState<'check' | 'save' | null>(null)
   const [preview, setPreview] = useState('')
   const [error, setError] = useState('')
-  const initialValues = binding ?? { projectId: initialProjectId, environment: '生产' }
+  const initialValues = {
+    ...(binding ?? { projectId: initialProjectId, environment: '生产' }),
+    groupMode: binding?.groupName == null ? 'auto' : binding.groupName ? 'named' : 'separate'
+  }
   const projectOptions = projects.filter(project => !project.archivedAt || project.id === binding?.projectId)
     .map(project => ({ value: project.id, label: project.name }))
   const hostOptions = hosts.map(host => ({ value: host.id, label: host.name }))
@@ -27,8 +32,10 @@ export function MonitorBindingDialog({ binding, projects, hosts, initialProjectI
   }
 
   async function submit(action: 'check' | 'save'): Promise<void> {
-    let input: MonitorBindingInput
-    try { input = await form.validateFields() } catch { return }
+    let values: BindingForm
+    try { values = await form.validateFields() } catch { return }
+    const { groupMode, ...input } = values
+    input.groupName = groupMode === 'auto' ? null : groupMode === 'separate' ? '' : values.groupName?.trim()
     setWorking(action)
     setError('')
     setPreview('')
@@ -62,6 +69,16 @@ export function MonitorBindingDialog({ binding, projects, hosts, initialProjectI
       <Form.Item label="Compose 项目" name="composeProject" rules={[{ required: true }, { pattern: /^[a-z0-9][a-z0-9_-]{0,62}$/, message: '请输入有效的 Compose 项目标识' }]}>
         <Input placeholder="例如 macmini-data" />
       </Form.Item>
+      <Form.Item label="监控分组" name="groupMode" extra="同一项目、同一服务器上的自动分组或同名分组会合并显示。">
+        <Segmented options={[
+          { label: '自动分组', value: 'auto' },
+          { label: '自定义分组', value: 'named' },
+          { label: '独立显示', value: 'separate' }
+        ]} />
+      </Form.Item>
+      {groupMode === 'named' && <Form.Item label="组名" name="groupName" rules={[{ required: true, whitespace: true }]}>
+        <Input maxLength={64} placeholder="为要合并的部署填写相同组名" />
+      </Form.Item>}
     </Form>
     {preview ? <Alert showIcon type="success" message={preview} /> : null}
     {error ? <Alert showIcon type="error" message={error} /> : null}
