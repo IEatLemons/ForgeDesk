@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { acquireBuildLock, cloneTree, hashPaths, inside, readJson, removeManaged, run, writeJson } from './quick-build-utils.mjs'
-import { localBuildEnv } from './quick-build.mjs'
+import { createRequire } from 'node:module'
+import { localBuildEnv, quickUpdateConfig } from './quick-build.mjs'
 
 const directories = []
 const temporary = () => { const path = mkdtempSync(join(tmpdir(), 'forgedesk-build-test-')); directories.push(path); return path }
@@ -49,11 +50,27 @@ describe('quick build cache correctness', () => {
     removeManaged(root, join(root, 'child')); assert.equal(existsSync(join(root, 'child')), false)
   })
   it('does not inherit publishing credentials into local builds', () => {
-    const env = localBuildEnv({ PATH: '/usr/bin', APPLE_ID: 'secret', CSC_LINK: 'secret', FORGEDESK_CODESIGN_IDENTITY: 'Developer ID' })
+    const env = localBuildEnv({ PATH: '/usr/bin', APPLE_ID: 'secret', CSC_LINK: 'secret', FORGEDESK_CODESIGN_IDENTITY: 'Developer ID', GH_TOKEN: 'secret', GITHUB_TOKEN: 'secret' })
+    assert.equal(env.GH_TOKEN, undefined)
+    assert.equal(env.GITHUB_TOKEN, undefined)
     assert.equal(env.APPLE_ID, undefined); assert.equal(env.CSC_LINK, undefined); assert.equal(env.FORGEDESK_CODESIGN_IDENTITY, '-'); assert.equal(env.PATH, '/usr/bin')
     assert.equal(env.pnpm_config_verify_deps_before_run, 'false')
     assert.equal(env.npm_config_manage_package_manager_versions, 'false')
     assert.equal(env.pnpm_config_pm_on_fail, 'error')
+  })
+  it('embeds a public GitHub feed that the updater can parse without exposing credentials', () => {
+    const { load } = createRequire(import.meta.resolve('electron-updater'))('js-yaml')
+    const path = join(temporary(), 'app-update.yml')
+    const github = { provider: 'github', owner: 'owner', repo: 'ForgeDesk', token: 'secret' }
+    const pkg = { name: 'forgedesk', build: { publish: [{ provider: 'other' }, github] } }
+    writeJson(path, quickUpdateConfig(pkg))
+    const parsed = load(readFileSync(path, 'utf8'))
+    assert.deepEqual(parsed, {
+      provider: 'github', owner: 'owner', repo: 'ForgeDesk', releaseType: 'release', updaterCacheDirName: 'forgedesk-updater'
+    })
+    assert.deepEqual(readJson(path), parsed)
+    assert.throws(() => quickUpdateConfig({ ...pkg, build: { publish: { ...github, private: true } } }), /公开的 GitHub/)
+    assert.throws(() => quickUpdateConfig({ ...pkg, build: {} }), /公开的 GitHub/)
   })
   it('propagates a failed command and aborts a running child', async () => {
     await assert.rejects(run(process.execPath, ['-e', 'process.exit(7)'], { capture: true }), /failed \(7\)/)

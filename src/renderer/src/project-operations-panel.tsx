@@ -50,6 +50,12 @@ export function ProjectOperationsPanel({ projectId, view, serviceId, environment
   const [logRequest, setLogRequest] = useState(0)
   const logRevision = useRef(0)
   useEffect(() => { setServiceFilter(serviceId || ''); setEnvironmentFilter(environmentName || ''); setStatusFilter(''); setQuery(''); setLog(null) }, [projectId, serviceId, environmentName, view])
+  useEffect(() => {
+    if (data?.projectId === projectId && serviceFilter && !data.services.some(service => service.id === serviceFilter)) {
+      setServiceFilter('')
+      setEnvironmentFilter('')
+    }
+  }, [data, projectId, serviceFilter])
   // Drawer unmounts on project changes; stale requests cannot replace a newer selection.
   useEffect(() => () => { logRevision.current++ }, [projectId])
   const services = operationsServiceOrder(data?.services || [])
@@ -152,7 +158,26 @@ export function ProjectOperationsPanel({ projectId, view, serviceId, environment
         </> }))} />
       </> : null}
       {view === 'deployments' ? <Card title="近期部署历史"><Table rowKey={row => `${row.service.id}:${row.id}`} size="small" dataSource={deployments} columns={deploymentColumns} scroll={{ x: 960 }} pagination={{ pageSize: 10, showSizeChanger: false }} locale={{ emptyText: '没有符合条件的部署记录' }} />{visibleServices.map(service => <div key={service.id} className="operations-section-heading"><Typography.Text type="secondary">{service.name} · 部署历史同步</Typography.Text><Freshness source={stateFor(service).sources.deployments} /></div>)}</Card> : null}
-      {view === 'domains' || view === 'monitoring' ? <Card className="operations-health-card" title="域名健康检查" extra={view === 'monitoring' ? <Button onClick={() => navigate('domains')}>管理域名</Button> : null}><ServiceHealthControls services={visibleServices} scope={{ projectId, serviceId: serviceFilter || undefined, environmentName: environmentFilter || undefined }} onChecked={reload} onConfigure={configure} />{view === 'domains' ? visibleServices.map(service => <div key={service.id}>{sourceErrors(service)}<div className="operations-section-heading"><Typography.Text type="secondary">{service.name} · 域名同步</Typography.Text><Freshness source={stateFor(service).sources.domains} /></div></div>) : null}<Table rowKey={domain => `${domain.service.id}:${domain.id}`} columns={domainColumns} dataSource={domains} size="small" pagination={false} scroll={{ x: 900 }} locale={{ emptyText: '尚无平台域名，可在服务详情中绑定' }} /></Card> : null}
+      {view === 'domains' || view === 'monitoring' ? (
+        <Card className="operations-health-card" title="域名健康检查" extra={view === 'monitoring' ? <Button onClick={() => navigate('domains')}>管理域名</Button> : null}>
+          <ServiceHealthControls services={visibleServices} scope={{ projectId, serviceId: serviceFilter || undefined, environmentName: environmentFilter || undefined }} onChecked={reload} onConfigure={configure} />
+          {view === 'domains' ? visibleServices.map(service => (
+            <div key={service.id}>
+              {sourceErrors(service)}
+              <div className="operations-section-heading">
+                <Space wrap>
+                  <Typography.Text type="secondary">{service.name} · 域名同步</Typography.Text>
+                  {service.locallyRemovedDomains?.length ? (
+                    <Button type="link" size="small" onClick={() => onInspect?.(service, 'domains')}>已移除 {service.locallyRemovedDomains.length} 个域名 · 查看</Button>
+                  ) : null}
+                </Space>
+                <Freshness source={stateFor(service).sources.domains} />
+              </div>
+            </div>
+          )) : null}
+          <Table rowKey={domain => `${domain.service.id}:${domain.id}`} columns={domainColumns} dataSource={domains} size="small" pagination={false} scroll={{ x: 900 }} locale={{ emptyText: '尚无平台域名，可在服务详情中绑定' }} />
+        </Card>
+      ) : null}
       {view === 'monitoring' ? <OperationsHealthHistory projectId={projectId} domainIds={domains.filter(domain => domain.enabled).map(domain => domain.id)} /> : null}
     </Spin>
     {view !== 'summary' ? <div className="operations-other-platforms"><Typography.Text type="secondary">添加运行平台</Typography.Text>{!services.some(service => service.provider === 'vercel') ? <Button size="small" onClick={configure}>绑定 Vercel</Button> : null}{!services.some(service => service.provider === 'railway') ? <Button size="small" onClick={configure}>绑定 Railway</Button> : null}</div> : null}

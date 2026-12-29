@@ -8,6 +8,25 @@ export type MonitorBindingInput = {
   environment: string
   // null or omitted uses automatic grouping, an empty string keeps the deployment separate.
   groupName?: string | null
+  siteUrl?: string | null
+}
+
+export function monitorSiteUrl(value?: string | null): string | null {
+  if (value == null) return null
+  const invalid = new Error('请输入有效域名或 HTTP(S) 地址，请勿包含用户名和密码')
+  if (typeof value !== 'string') throw invalid
+  const address = value.trim()
+  if (!address) return null
+  const withProtocol = /^https?:\/\//i.test(address) ? address : `https://${address}`
+  if (/[\s\\]/.test(address) || !/^https?:\/\/(?:\[[\da-f:.]+\]|[^:/?#@]+)(?::\d+)?(?:[/?#]|$)/i.test(withProtocol)) throw invalid
+  let url: URL
+  try {
+    url = new URL(withProtocol)
+  } catch {
+    throw invalid
+  }
+  if (url.href.length > 2048 || url.username || url.password || url.hostname.includes('*')) throw invalid
+  return url.href
 }
 
 export type MonitorBinding = MonitorBindingInput & { id: string; sourceId: string }

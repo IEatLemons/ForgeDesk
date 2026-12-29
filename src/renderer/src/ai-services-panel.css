@@ -1,0 +1,136 @@
+.ais-page,
+.ais-editor {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--app-text, #172033);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.ais-page {
+  container-type: inline-size;
+  display: grid;
+  gap: 20px;
+  padding-bottom: 24px;
+}
+.ais-loading { padding: 96px 20px; }
+.ais-heading,
+.ais-panel > header,
+.ais-save,
+.ais-cli,
+.ais-test {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ais-heading { justify-content: space-between; flex-wrap: wrap; min-height: 40px; }
+.ais-heading h1, .ais-panel h2 { margin: 0; color: inherit; font-weight: 650; }
+.ais-heading h1 { font-size: 22px; }
+.ais-panel h2 { font-size: 16px; }
+.ais-time, .ais-save > span, .ais-panel p, .ais-panel small, .ais-editor small, .ais-test > span {
+  color: var(--app-muted, #667085);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.ais-time { margin-right: 6px; font-variant-numeric: tabular-nums; }
+.ais-policy, .ais-panel {
+  background: var(--panel-bg, #fff);
+  border: 1px solid var(--app-border, #dfe4ee);
+  border-radius: 12px;
+  min-width: 0;
+}
+.ais-policy {
+  display: grid;
+  grid-template-columns: minmax(236px, 29%) minmax(0, 1fr);
+  overflow: hidden;
+}
+.ais-current {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 24px;
+  background: linear-gradient(120deg, #142b53, #21477f);
+  color: #cfdef6;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ais-current .anticon { color: #96beff; margin-right: 3px; }
+.ais-current strong { color: #fff; margin-top: 6px; font-size: 24px; line-height: 1.32; font-weight: 650; }
+.ais-settings { display: grid; align-content: center; padding: 22px 24px; gap: 18px; }
+.ais-sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  gap: 18px;
+}
+.ais-sources label, .ais-editor label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.ais-sources .ant-select, .ais-editor .ant-select { width: 100%; font-weight: 400; }
+.ais-sources .ant-switch { margin-block: 5px; justify-self: start; }
+.ais-save > span { flex: 1; }
+.ais-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(290px, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+.ais-columns > aside { display: grid; gap: 16px; }
+.ais-panel > header { margin: 16px 20px 8px; min-height: 32px; gap: 10px; flex-wrap: wrap; }
+.ais-panel > header button { margin-left: auto; }
+.ais-panel p { margin: 0 20px 16px; }
+.ais-panel > .ant-empty { margin-block: 44px; }
+.ais-row, .ais-cli {
+  padding: 15px 20px;
+  border-top: 1px solid var(--app-border-soft, #e9edf4);
+}
+.ais-row {
+  display: grid;
+  align-items: center;
+  gap: 14px;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+.ais-row:hover { background: var(--subtle-bg, #f8faff); }
+.ais-row:last-child { border-radius: 0 0 12px 12px; }
+.ais-row-actions { display: flex; gap: 4px; }
+.ais-row-actions button:not(:disabled) { color: var(--app-muted, #667085); }
+.ais-row-actions button:not(:disabled):hover { color: var(--primary, #265ee9); }
+.ais-name { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.ais-name strong, .ais-cli strong { font-size: 15px; font-weight: 600; }
+.ais-name small { font-size: 12px; }
+.ais-state, .ais-cli > span:last-child { color: var(--app-muted, #667085); font-size: 13px; }
+.ais-state { display: inline-flex; align-items: center; gap: 7px; }
+.ais-state::before { content: ""; background: currentColor; opacity: .55; width: 7px; height: 7px; border-radius: 50%; }
+.ais-state.is-ready::before { opacity: 1; }
+.ais-state.is-ready, .ais-cli > span.ais-installed { color: var(--success-text, #077c61); font-weight: 550; }
+.ais-cli { gap: 10px; }
+.ais-cli > span:first-child, .ais-scope header > .anticon { color: var(--app-muted, #667085); font-size: 17px; }
+.ais-cli > span:last-child { margin-left: auto; }
+.ais-columns aside p { line-height: 1.75; }
+.ais-scope > header { margin-bottom: 10px; }
+.ais-scope p + p { margin-top: -6px; }
+.ais-editor { display: grid; gap: 14px; margin: 20px 0; }
+.ais-editor label + small { margin-top: -8px; }
+.ais-test > span { overflow-wrap: anywhere; }
+@container (max-width: 880px) {
+  .ais-columns { grid-template-columns: minmax(0, 1fr); }
+  .ais-columns > aside { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .ais-settings { padding: 18px; }
+  .ais-sources { gap: 12px; }
+}
+@container (max-width: 700px) {
+  .ais-policy, .ais-columns > aside { grid-template-columns: minmax(0, 1fr); }
+  .ais-current { padding: 18px 20px; }
+  .ais-heading { align-items: flex-start; }
+}
+@container (max-width: 540px) {
+  .ais-row { grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 12px; padding-inline: 16px; }
+  .ais-row-actions { grid-column: 2 / -1; justify-content: flex-end; gap: 10px; }
+  .ais-sources { grid-template-columns: minmax(0, 1fr); }
+  .ais-save { flex-wrap: wrap; }
+  .ais-save > span { flex-basis: 100%; }
+  .ais-panel > header, .ais-panel p { margin-inline: 16px; }
+}

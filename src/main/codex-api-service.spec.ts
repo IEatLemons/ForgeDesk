@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readAiSettingsFile, writeAiSettingsFile } from './ai-settings.js'
@@ -46,6 +46,43 @@ describe('codex api service', () => {
       assert.equal(first.apiKey, second.apiKey)
       assert.equal((await getCodexApiService(data)).apiKeyMasked, maskCodexApiKey(first.apiKey))
     } finally { await rm(data, { recursive: true, force: true }) }
+  })
+
+  it('respects saved AI routing and the global switch across API starts and restarts', async () => {
+    const data = await mkdtemp(join(tmpdir(), 'forgedesk-codex-api-routing-'))
+    try {
+      await writeFile(join(data, 'codex-accounts.json'), JSON.stringify({ activeAccountId: 'local', accounts: [{ id: 'local', source: 'local', codexHome: join(data, 'isolated-profile') }] }))
+      const configured = await writeAiSettingsFile(data, {
+        enabled: false,
+        provider: 'openai-compatible',
+        baseUrl: 'https://llm.example.com/v1',
+        apiKey: 'existing-key',
+        model: 'existing-model',
+        services: { primary: 'local', fallback: 'configured', services: [] }
+      })
+      await startCodexApiService(data, { port: 0 })
+      assert.deepEqual(await readAiSettingsFile(data, true), configured)
+      await startCodexApiService(data)
+      assert.deepEqual(await readAiSettingsFile(data, true), configured)
+      await stopCodexApiService(data)
+
+      await writeAiSettingsFile(data, { ...configured, provider: 'codex-local-api' })
+      const service = await startCodexApiService(data, { port: 0, model: 'refreshed-model' })
+      const refreshed = await readAiSettingsFile(data, true)
+      assert.equal(refreshed.enabled, false)
+      assert.deepEqual(refreshed.services, configured.services)
+      assert.equal(refreshed.baseUrl, service.baseUrl)
+      assert.equal(refreshed.apiKey, (await getCodexApiServiceIntegrationSettings(data)).apiKey)
+      assert.equal(refreshed.model, 'refreshed-model')
+
+      const file = join(data, 'ai-settings.json')
+      await writeFile(file, '{broken')
+      await startCodexApiService(data)
+      assert.equal(await readFile(file, 'utf8'), '{broken')
+    } finally {
+      await stopCodexApiService(data).catch(() => undefined)
+      await rm(data, { recursive: true, force: true })
+    }
   })
 
   it('creates a loopback OpenAI-compatible endpoint with a client key', async () => {

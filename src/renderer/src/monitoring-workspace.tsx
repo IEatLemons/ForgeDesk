@@ -1,8 +1,10 @@
 import { ReloadOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Col, Empty, Progress, Row, Segmented, Select, Space, Statistic, Table, Tag, Tooltip, Typography } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { projectDiskUsage, type MonitorOverview, type ServerMonitorSample, type ServerMonitorSnapshot } from '../../shared/project-monitor'
+import { projectDiskUsage, type MonitorBinding, type MonitorOverview, type ServerMonitorSample, type ServerMonitorSnapshot } from '../../shared/project-monitor'
 import { endpoint, projectRows, type Host, type ProjectRow } from './monitoring-project-rows'
+import { MonitorBindingDialog } from './monitor-binding-dialog'
+import { MonitorProjectName } from './monitor-project-name'
 import { MonitoringConfig } from './monitoring-config'
 import { ProjectMonitorPanel } from './project-monitor-panel'
 import { globalPage, MONITOR_PAGES, type AppRoute, type GlobalRoute, type MonitorPage } from './workspace-navigation'
@@ -72,23 +74,26 @@ function ProjectDiskCell({ disk: usage, diskError }: Pick<ProjectRow, 'disk' | '
   </Space>
 }
 
-function ProjectTable({ targets, projects, hosts, navigate }: {
+function ProjectTable({ targets, projects, hosts, navigate, onEdit }: {
   targets: MonitorOverview[]; projects: Project[]; hosts: Host[]; navigate: (route: GlobalRoute) => void
+  onEdit: (binding: MonitorBinding) => void
 }): JSX.Element {
   return <Table<ProjectRow> size="small" rowKey="key" pagination={{ pageSize: 8, hideOnSinglePage: true }}
-    dataSource={projectRows(targets, projects, hosts)} scroll={{ x: 900 }} locale={{ emptyText: '没有已接入的项目' }}
+    dataSource={projectRows(targets, projects, hosts)} scroll={{ x: 1180 }} locale={{ emptyText: '没有已接入的项目' }}
     expandable={{ expandRowByClick: true }}
     onRow={row => row.children ? { style: { cursor: 'pointer' } } : {}}
     columns={[
-      { title: '项目', render: (_, row) => row.children
-        ? <Space size={8}><Typography.Text strong>{row.name}</Typography.Text><Tag>{row.children.length} 个部署</Tag></Space>
-        : <Button type="link" style={{ paddingInline: 0 }} onClick={event => {
+      { title: '项目', width: 320, render: (_, row) => <MonitorProjectName row={row} targets={targets} onEdit={onEdit}>
+        <Button type="link" style={{ paddingInline: 0 }} onClick={event => {
           event.stopPropagation()
           navigate({
-            ...globalPage('monitoring', 'projects'), projectFilter: row.projectId, entityId: row.bindingId
+            ...globalPage('monitoring', 'projects'), projectFilter: row.projectId, entityId: row.key
           })
-        }}>{row.name}</Button> },
-      { title: '环境', dataIndex: 'environment' },
+        }} title={row.deployment && [row.deployment, row.containerId].filter(Boolean).join(' · ')}>{row.name}</Button>
+      </MonitorProjectName> },
+      { title: '环境', render: (_, row) => <Space wrap size={4}>{row.environment}
+        {row.status && <Tag color="warning">{row.status}</Tag>}
+      </Space> },
       { title: '服务器', render: (_, row) => row.hostName ?? noValue },
       { title: 'CPU', render: (_, row) => cpu(row.cpu) },
       { title: '内存', render: (_, row) => bytes(row.memory) },
@@ -104,8 +109,9 @@ function ProjectTable({ targets, projects, hosts, navigate }: {
     ]} />
 }
 
-function MonitorDashboard({ monitoring, targets, servers, projects, hosts, navigate }: {
+function MonitorDashboard({ monitoring, targets, servers, projects, hosts, navigate, onEdit }: {
   monitoring: boolean; targets: MonitorOverview[]; servers: ServerRow[]; projects: Project[]; hosts: Host[];
+  onEdit: (binding: MonitorBinding) => void
   navigate: (route: GlobalRoute) => void
 }): JSX.Element {
   const live = targets.filter(target => fresh(target.latest?.at))
@@ -145,7 +151,7 @@ function MonitorDashboard({ monitoring, targets, servers, projects, hosts, navig
         ]} />
     </Card>
     <Card size="small" title="项目" extra={<Button type="link" onClick={() => navigate(globalPage('monitoring', 'projects'))}>查看项目</Button>}>
-      <ProjectTable targets={targets} hosts={hosts} projects={projects} navigate={navigate} />
+      <ProjectTable targets={targets} hosts={hosts} projects={projects} navigate={navigate} onEdit={onEdit} />
     </Card>
   </Space>
 }
@@ -157,6 +163,7 @@ export function MonitoringWorkspace({ projects, route, onNavigate }: { projects:
   const entityId = route?.entityId ?? legacyEntity
   const [hosts, setHosts] = useState<Host[]>([])
   const [targets, setTargets] = useState<MonitorOverview[]>([])
+  const [editing, setEditing] = useState<MonitorBinding>()
   const [samples, setSamples] = useState<Record<string, ServerMonitorSnapshot>>({})
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
@@ -252,7 +259,7 @@ export function MonitoringWorkspace({ projects, route, onNavigate }: { projects:
       </div>
       {error ? <Alert type="warning" showIcon message={error} /> : null}
       {page === 'dashboard' ? <MonitorDashboard monitoring={pending} targets={targets} hosts={hosts} projects={projects}
-        servers={monitored.map(item => ({ host: item, snapshot: samples[endpoint(item)] }))} navigate={navigate} />
+        servers={monitored.map(item => ({ host: item, snapshot: samples[endpoint(item)] }))} navigate={navigate} onEdit={setEditing} />
         : host ? <>
           <Space wrap>
             <Typography.Text strong>{host.name}</Typography.Text><StatusTag snapshot={active} />
@@ -262,9 +269,19 @@ export function MonitoringWorkspace({ projects, route, onNavigate }: { projects:
           {active?.sample ? <HostUsage sample={active.sample} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={pending ? '正在读取服务器' : '暂无服务器采样'} />}
           <Card size="small" title="此服务器的已接入项目">
             <ProjectTable targets={targets.filter(row => hosts.some(profile => profile.id === row.binding.hostId && endpoint(profile) === endpoint(host)))}
-              hosts={hosts} projects={projects} navigate={navigate} />
+              hosts={hosts} projects={projects} navigate={navigate} onEdit={setEditing} />
           </Card>
         </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={pending ? '正在加载 SSH 主机' : '暂无 SSH 主机'}>{!pending ? <Button onClick={() => navigate(globalPage('monitoring', 'config'))}>打开配置</Button> : null}</Empty>}
+      {editing && <MonitorBindingDialog binding={editing} projects={projects} hosts={hosts}
+        onClose={() => setEditing(undefined)} onSaved={binding => {
+          setEditing(undefined)
+          if (binding.hostId !== editing.hostId || binding.composeProject !== editing.composeProject) {
+            inProgress.current = null
+            void update()
+          } else {
+            setTargets(current => current.map(row => row.binding.id === binding.id ? { ...row, binding } : row))
+          }
+        }} />}
     </>}
   </Space>
 }

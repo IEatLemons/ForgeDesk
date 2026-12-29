@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { getActiveCodexAccountInfo, resolveCodexHome, type CodexAccountInfo } from './codex-accounts.js'
-import { requestAiText } from './ai-runtime.js'
+import { requestAiText, UnsupportedCodexModelError } from './ai-runtime.js'
 import { readAiSettingsFile, writeAiSettingsFile } from './ai-settings.js'
 
 const defaultPort = 55914
@@ -128,10 +128,13 @@ function buildView(settings: CodexApiServiceSettings, account: CodexAccountInfo)
 }
 
 async function makeServiceDefaultAi(userDataPath: string, settings: CodexApiServiceSettings): Promise<void> {
-  const current = await readAiSettingsFile(userDataPath)
+  // The API server can run independently of ForgeDesk's own AI routing.
+  // A failed read must never be treated as a fresh install.
+  const current = await readAiSettingsFile(userDataPath, true).catch(() => null)
+  if (!current || (current.services && current.provider !== 'codex-local-api')) return
   await writeAiSettingsFile(userDataPath, {
     ...current,
-    enabled: true,
+    enabled: current.services ? current.enabled : true,
     provider: 'codex-local-api',
     baseUrl: `http://127.0.0.1:${settings.port}/v1`,
     apiKey: settings.apiKey,
@@ -252,9 +255,12 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
   }
 
   const model = asString(body.model) || settings.model
+  const controller = new AbortController()
+  response.once('close', () => { if (!response.writableFinished) controller.abort() })
   let content: string
   try {
     const codexHome = await resolveCodexHome(userDataPath)
+    if (response.destroyed) return
     content = await requestAiText({
       settings: {
         enabled: true,
@@ -265,9 +271,16 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse,
         temperature: 0.2
       },
       messages,
+      textOnly: body.forgedesk_text_only === true,
+      signal: controller.signal,
       localEnvironment: { ...process.env, CODEX_HOME: codexHome }
     })
   } catch (error) {
+    if (response.destroyed) return
+    if (error instanceof UnsupportedCodexModelError) {
+      sendError(response, 422, error.message, 'unsupported_model')
+      return
+    }
     sendError(response, 502, error instanceof Error ? error.message : String(error), 'upstream_error')
     return
   }

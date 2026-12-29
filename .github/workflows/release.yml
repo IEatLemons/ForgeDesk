@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: forgedesk-release-${{ github.ref }}
@@ -36,7 +36,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Enable pnpm
         run: corepack enable
@@ -76,6 +76,8 @@ jobs:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -83,7 +85,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Download validated build assets
         uses: actions/download-artifact@v4
@@ -120,11 +122,15 @@ jobs:
             fi
             echo "Reusing draft release ${TAG}."
           else
-            if [ "${RELEASE_CHANNEL}" = "prerelease" ]; then
-              gh release create "${TAG}" --draft --prerelease --title "ForgeDesk v${VERSION}" --generate-notes
-            else
-              gh release create "${TAG}" --draft --title "ForgeDesk v${VERSION}" --generate-notes
+            NOTES=(--generate-notes)
+            if [ -s "docs/releases/${TAG}.md" ]; then
+              NOTES=(--notes-file "docs/releases/${TAG}.md")
             fi
+            FLAGS=(--draft --verify-tag --title "ForgeDesk v${VERSION}")
+            if [ "${RELEASE_CHANNEL}" = "prerelease" ]; then
+              FLAGS+=(--prerelease)
+            fi
+            gh release create "${TAG}" "${FLAGS[@]}" "${NOTES[@]}"
           fi
 
           gh release upload "${TAG}" release-assets/* --clobber

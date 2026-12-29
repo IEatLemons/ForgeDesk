@@ -2,7 +2,18 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { ProjectMonitorService, parseMonitorHistory, parseServerMonitorSample, projectMonitorSshArgs, serverMonitorSshArgs } from './project-monitor.js'
-import { projectDiskUsage } from '../shared/project-monitor.js'
+import { monitorSiteUrl, projectDiskUsage } from '../shared/project-monitor.js'
+
+test('monitor shortcuts default to HTTPS and only accept web addresses without credentials', () => {
+  assert.equal(monitorSiteUrl('  APP.example.com  '), 'https://app.example.com/')
+  assert.equal(monitorSiteUrl('http://localhost:9000/ui?tab=1#logs'), 'http://localhost:9000/ui?tab=1#logs')
+  assert.equal(monitorSiteUrl('[::1]:8080'), 'https://[::1]:8080/')
+  assert.equal(monitorSiteUrl('  '), null)
+  for (const value of ['javascript:alert(1)', 'file:///tmp/a', 'ssh://server', 'https://user:pass@example.com',
+    'bad url', 'https://', '//example.com', 'api.example.com:99999', '*.test', 'https://one.test\\@two.test']) {
+    assert.throws(() => monitorSiteUrl(value), /域名/)
+  }
+})
 
 const host = { host: 'server.test', username: 'ubuntu', port: 22, identityFile: '' }
 const at = '2026-12-23T01:27:01+00:00'
@@ -141,12 +152,15 @@ test('bind edits, source changes, and unbinding preserve ownership of project sa
         return payloads[project]
       })
     const input = { projectId: 'app-a', hostId: 'one-server', composeProject: 'macmini-data', environment: 'production' }
-    const first = await service.save(input)
+    const first = await service.save({ ...input, siteUrl: 'demo.example.com' })
+    assert.equal(service.list()[0].binding.siteUrl, 'https://demo.example.com/')
     await service.refresh({ id: first.id, range: '7d' })
 
     offline = true
     const edited = await service.update({ ...input, id: first.id, environment: 'staging', groupName: ' 核心 ' })
     assert.equal(service.list()[0].binding.groupName, '核心')
+    assert.equal(edited.siteUrl, first.siteUrl)
+    await assert.rejects(service.update({ ...edited, siteUrl: 'file:///tmp/a' }), /域名/)
     await assert.rejects(service.update({ ...edited, groupName: '  ' }), /组名/)
     assert.equal(edited.environment, 'staging')
     assert.equal(service.read({ id: edited.id, range: '7d' }).latest?.memory_bytes, 2048)
@@ -193,11 +207,15 @@ test('existing bindings migrate to automatic grouping and retain saved display c
     const service = new ProjectMonitorService(() => db, () => host, async () => { throw new Error('unexpected SSH') })
     const binding = service.list()[0].binding
     assert.equal(binding.groupName, null)
-    await service.update({ ...binding, groupName: '' })
+    assert.equal(binding.siteUrl, null)
+    await service.update({ ...binding, groupName: '', siteUrl: 'api.example.com/home' })
+    assert.equal(service.list()[0].binding.siteUrl, 'https://api.example.com/home')
     assert.equal(service.list()[0].binding.groupName, '')
-    await service.update({ ...binding, groupName: undefined, environment: '生产 · 应用' })
+    await service.update({ ...binding, groupName: undefined, siteUrl: undefined, environment: '生产 · 应用' })
     assert.equal(service.list()[0].binding.groupName, '')
-    await service.update({ ...binding, groupName: null })
+    assert.equal(service.list()[0].binding.siteUrl, 'https://api.example.com/home')
+    await service.update({ ...binding, groupName: null, siteUrl: '' })
+    assert.equal(service.list()[0].binding.siteUrl, null)
     assert.equal(service.list()[0].binding.groupName, null)
     assert.equal(service.list()[0].binding.sourceId, 'original')
   } finally {

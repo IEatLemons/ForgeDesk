@@ -1,13 +1,13 @@
 import { useState } from 'react'
-import { Alert, Button, Card, Empty, Input, List, Space, Spin, Tag, Typography } from 'antd'
+import { Button, Card, Empty, Input, List, Space, Tag, Typography } from 'antd'
 import { BranchesOutlined, DeleteOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons'
 import type { Project, Repository } from './data'
 import { useTaskWorkspace } from './use-task-workspace'
-import { taskOverdue } from '../../shared/task-workspace'
+import { WorkOverview } from './work-overview'
 import { useForgeDeskStore } from './store'
 import { WorkspaceRuntimeSummary } from './workspace-runtime-summary'
 import { ProjectOperationsPanel } from './project-operations-panel'
-import { globalPage, projectPage, type AppRoute, type DirectoryItem } from './workspace-navigation'
+import { projectPage, type AppRoute, type DirectoryItem } from './workspace-navigation'
 import { getRepositoryDirectoryRows, type RepositoryView } from './repository-workspace-view'
 
 export function DirectoryLanding({ title, items, onSelect }: { title: string; items: DirectoryItem[]; onSelect: (key: string) => void }): JSX.Element {
@@ -16,22 +16,30 @@ export function DirectoryLanding({ title, items, onSelect }: { title: string; it
 
 export function ProgressOverview({ project, onNavigate, onCreateProject }: { project?: Project; onNavigate: (route: AppRoute) => void; onCreateProject?: () => void }): JSX.Element {
   const { projects, repositories } = useForgeDeskStore()
-  const { snapshot, error, loading, refresh } = useTaskWorkspace()
+  const workspace = useTaskWorkspace()
   const visibleProjects = project ? [project] : projects.filter(item => !item.archivedAt)
   const visibleIds = new Set(visibleProjects.map(item => item.id))
   const repos = repositories.filter(repo => visibleIds.has(repo.projectId))
-  const tasks = snapshot?.tasks ?? []
-  const openTasks = () => onNavigate({ ...globalPage('tasks'), taskScope: 'all' })
-  return <section className="workspace-overview"><div className="workspace-page-heading"><div><Typography.Title level={2}>{project?.name ?? '概览'}</Typography.Title><Typography.Text type="secondary">{project?.description || (project ? project.workspacePath : '任务、项目与本机运行概览')}</Typography.Text></div><Space><Button onClick={() => void refresh()}>刷新</Button>{project
-    ? <Button onClick={() => onNavigate(projectPage(project.id, 'tasks'))}>关联任务{snapshot ? `（${tasks.filter(task => task.projectIds.includes(project.id)).length}）` : ''}</Button>
-    : <Button type="primary" onClick={onCreateProject}>创建项目</Button>}</Space></div>
-    {project ? <><ProjectOperationsPanel projectId={project.id} view="summary" onNavigate={onNavigate} /><WorkspaceRuntimeSummary projects={visibleProjects} refreshKey="" onNavigate={onNavigate} serversOnly /></> : <>
-      {error ? <Alert type="error" message={error} /> : null}{loading && !snapshot ? <Spin /> : null}
-      <div className="workspace-stat-grid">{[['全部任务', tasks.length], ['未完成', tasks.filter(task => !task.done).length], ['已完成', tasks.filter(task => task.done).length], ['已逾期', tasks.filter(task => taskOverdue(task)).length]].map(([label, value]) => <Card size="small" key={String(label)} onClick={openTasks}><Typography.Text type="secondary">{label}</Typography.Text><Typography.Title level={3}>{snapshot ? value : '—'}</Typography.Title></Card>)}</div>
-      <Card title="需要关注的任务" extra={<Button type="link" onClick={openTasks}>全部任务</Button>}><List dataSource={tasks.filter(task => !task.done && (task.starred || taskOverdue(task))).slice(0, 8)} locale={{ emptyText: '当前没有关注或逾期任务' }} renderItem={task => <List.Item actions={[<Button key="open" onClick={() => onNavigate({ ...globalPage('tasks'), taskScope: 'all', entityId: task.id })}>查看</Button>]}><List.Item.Meta title={task.title} description={task.dueDate || '未安排日期'} />{taskOverdue(task) ? <Tag color="red">已逾期</Tag> : null}</List.Item>} /></Card><WorkspaceRuntimeSummary projects={visibleProjects} refreshKey="" onNavigate={onNavigate} />
-    </>}
+  if (!project) return <WorkOverview workspace={workspace} projects={visibleProjects} repositories={repos}
+    onNavigate={onNavigate} onCreateProject={onCreateProject} />
+
+  const { snapshot, refresh } = workspace
+  return <section className="workspace-overview">
+    <div className="workspace-page-heading">
+      <div>
+        <Typography.Title level={2}>{project.name}</Typography.Title>
+        <Typography.Text type="secondary">{project.description || project.workspacePath}</Typography.Text>
+      </div>
+      <Space>
+        <Button onClick={() => void refresh()}>刷新</Button>
+        <Button onClick={() => onNavigate(projectPage(project.id, 'tasks'))}>
+          关联任务{snapshot ? `（${snapshot.tasks.filter(task => task.projectIds.includes(project.id)).length}）` : ''}
+        </Button>
+      </Space>
+    </div>
+    <ProjectOperationsPanel projectId={project.id} view="summary" onNavigate={onNavigate} />
+    <WorkspaceRuntimeSummary projects={visibleProjects} refreshKey="" onNavigate={onNavigate} serversOnly />
     <Card title="代码状态"><List dataSource={repos.filter(repo => !repo.available || repo.hasChanges || repo.ahead > 0).slice(0, 6)} locale={{ emptyText: '当前没有待处理的本地代码' }} renderItem={repo => <List.Item actions={[<Button key="open" onClick={() => onNavigate({ ...projectPage(repo.projectId, 'repositories'), repositoryId: repo.id })}>打开仓库</Button>]}><List.Item.Meta title={repo.name} description={repo.localPath} /><Tag>{!repo.available ? '不可用' : `变更 ${repo.hasChanges ? '有' : '无'} · 待推送 ${repo.ahead}`}</Tag></List.Item>} /></Card>
-    {!project ? <Card title="最近项目"><List dataSource={visibleProjects.slice(0, 6)} renderItem={item => <List.Item actions={[<Button key="open" onClick={() => onNavigate(projectPage(item.id))}>进入项目</Button>]}><List.Item.Meta title={item.name} description={item.workspacePath} /></List.Item>} /></Card> : null}
   </section>
 }
 

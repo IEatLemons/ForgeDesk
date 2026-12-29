@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Breadcrumb, Button, Drawer, Dropdown, Menu, Select, Tag, Tooltip, type MenuProps } from 'antd'
 import {
-  AppstoreOutlined, ArrowLeftOutlined, ArrowRightOutlined, BookOutlined,
+  ApiOutlined, AppstoreOutlined, ArrowLeftOutlined, ArrowRightOutlined, BookOutlined,
   BranchesOutlined, CheckSquareOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, FolderOpenOutlined,
   HistoryOutlined, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, MessageOutlined,
   RocketOutlined, SafetyOutlined, SettingOutlined, SwapOutlined, ToolOutlined, RobotOutlined
 } from '@ant-design/icons'
 import type { Project } from './data'
-import { directoryParents, findDirectory, GLOBAL_DIRECTORY, globalPage, PROJECT_DIRECTORY, projectPage, routeLabel, type AppRoute, type DirectoryItem, type ProjectPage, type WorkspaceArea } from './workspace-navigation'
+import { AI_MENU_GROUPS, aiMenuKey, directoryParents, findDirectory, GLOBAL_DIRECTORY, globalPage, PROJECT_DIRECTORY, projectPage, routeLabel, type AppRoute, type DirectoryItem, type ProjectPage, type WorkspaceArea } from './workspace-navigation'
 import { readWorkspaceSidebarCollapsed, saveWorkspaceSidebarCollapsed } from './workspace-sidebar-preference'
 import { TaskWorkspaceNavigation } from './task-workspace-navigation'
 import './workspace-shell.css'
@@ -18,7 +18,7 @@ const icons: Record<string, ReactNode> = {
   resources: <DatabaseOutlined />, toolbox: <ToolOutlined />, settings: <SettingOutlined />,
   overview: <DashboardOutlined />, tasks: <CheckSquareOutlined />, code: <BranchesOutlined />,
   runtime: <RocketOutlined />, 'project-settings': <SettingOutlined />,
-  activity: <HistoryOutlined />, sessions: <MessageOutlined />, directories: <FolderOpenOutlined />,
+  activity: <HistoryOutlined />, sessions: <MessageOutlined />, 'codex-projects': <MessageOutlined />, directories: <FolderOpenOutlined />,
   services: <RocketOutlined />, 'data-sources': <DatabaseOutlined />, docker: <AppstoreOutlined />,
   monitoring: <DashboardOutlined />, dashboard: <DashboardOutlined />, servers: <DatabaseOutlined />, config: <SettingOutlined />,
   security: <SafetyOutlined />, development: <CodeOutlined />, data: <DatabaseOutlined />,
@@ -31,6 +31,26 @@ function directoryItems(items: DirectoryItem[], prefix = ''): MenuProps['items']
     key: `${prefix}${item.key}`, label: item.label, icon: icons[item.key],
     ...(item.children ? { children: directoryItems(item.children, prefix) } : {})
   }))
+}
+
+const aiIcons: Record<string, ReactNode> = {
+  assistant: <MessageOutlined />, 'codex-projects': <CodeOutlined />,
+  activity: <AppstoreOutlined />, services: <ApiOutlined />
+}
+
+function aiMenuItems(collapsed: boolean): MenuProps['items'] {
+  const groups = AI_MENU_GROUPS.map(group => ({
+    key: group.label, label: group.label, type: 'group' as const,
+    children: group.items.map(item => ({
+      key: (collapsed ? 'ai/' : '') + item.key, label: item.label, icon: aiIcons[item.key]
+    }))
+  }))
+  if (!collapsed) return groups
+  // In icon mode the primary item opens a popup instead of navigating.
+  return [
+    { key: 'ai/dashboard', label: '工作台总览', icon: <DashboardOutlined /> },
+    ...groups.flatMap(group => group.children)
+  ]
 }
 
 type Props = {
@@ -79,6 +99,12 @@ export function WorkspaceShell(props: Props): JSX.Element {
   const selectGlobalPage = (key: string) => {
     const [areaKey, pageKey] = key.split('/') as [WorkspaceArea, string | undefined]
     if (pageKey === 'terminal') { setMobileOpen(false); setPopupKeys([]); props.onOpenTerminal(); return }
+    if (areaKey === 'ai') {
+      const target = globalPage('ai', pageKey)
+      const filter = route.scope === 'global' && route.area === 'ai' && target.page !== 'dashboard' && route.projectFilter
+      go(filter ? { ...target, projectFilter: filter } : target)
+      return
+    }
     go(pageKey && route.scope === 'global' && route.area === areaKey && areaKey !== 'monitoring'
       ? { ...route, page: pageKey, entityId: undefined }
       : globalPage(areaKey, pageKey))
@@ -90,12 +116,14 @@ export function WorkspaceShell(props: Props): JSX.Element {
     const groupState = { ...menuState, openKeys: collapsed ? popupKeys : expanded, onOpenChange: collapsed ? setPopupKeys : setExpanded }
     const globalItems = (footer: boolean): MenuProps['items'] => GLOBAL_DIRECTORY.filter(item => item.footer === footer).map(item => ({
       key: item.key, label: item.label, icon: icons[item.key],
-      ...(collapsed && item.children ? { children: directoryItems(item.children, `${item.key}/`) } : {})
+      ...(collapsed && item.children ? { children: item.key === 'ai' ? aiMenuItems(true) : directoryItems(item.children, `${item.key}/`) } : {})
     }))
     const projectOnly = props.projectWindow && route.scope === 'project'
-    const globalSelected = route.scope === 'project'
-      ? ['projects']
-      : [route.area, ...(collapsed && area?.children ? [`${route.area}/${route.page}`] : [])]
+    const inAi = route.scope === 'global' && route.area === 'ai'
+    const selectedPage = inAi ? aiMenuKey(route.page) : route.page
+    const globalSelected = route.scope === 'project' ? ['projects']
+      : collapsed && area?.children ? [route.area, `${route.area}/${selectedPage}`]
+      : inAi && selectedPage !== 'dashboard' ? [] : [route.area]
     const popupState = collapsed ? { openKeys: popupKeys, onOpenChange: setPopupKeys } : {}
 
     return <div className={`workspace-sidebar-inner${collapsed ? ' is-collapsed' : ''}`}>
@@ -125,8 +153,9 @@ export function WorkspaceShell(props: Props): JSX.Element {
         <TaskWorkspaceNavigation embedded scope={route.taskScope} onChange={taskScope => go({ ...route, taskScope, entityId: undefined })} />
       </nav> : !collapsed && area?.children ? <nav aria-label={`${area.label}目录`} className="workspace-secondary-directory">
         {area.footer ? <div className="workspace-directory-label">{area.label}</div> : null}
-        <Menu mode="inline" selectedKeys={[route.page]} openKeys={expanded} onOpenChange={setExpanded}
-          items={directoryItems(area.children)} onClick={({ key }) => selectGlobalPage(`${route.area}/${key}`)} />
+        <Menu mode="inline" className={inAi ? 'workspace-ai-menu' : undefined}
+          selectedKeys={inAi && selectedPage === 'dashboard' ? [] : [selectedPage]} openKeys={expanded} onOpenChange={setExpanded}
+          items={inAi ? aiMenuItems(false) : directoryItems(area.children)} onClick={({ key }) => selectGlobalPage(`${route.area}/${key}`)} />
       </nav> : <div className="workspace-sidebar-spacer" />}
       {!projectOnly ? <nav aria-label="辅助导航" className="workspace-sidebar-footer">
         <Menu {...menuState} {...popupState} selectedKeys={globalSelected}
@@ -138,7 +167,7 @@ export function WorkspaceShell(props: Props): JSX.Element {
   const ancestors = parents.map(key => route.scope === 'project' ? findDirectory(PROJECT_DIRECTORY, key)?.label : findDirectory(area?.children ?? [], key)?.label).filter(Boolean)
   const breadcrumbs = route.scope === 'project'
     ? [{ title: <button onClick={() => go(globalPage('projects'))}>项目</button> }, { title: <button onClick={() => go(projectPage(route.projectId))}>{project?.name ?? '未找到项目'}</button> }, ...ancestors.map(title => ({ title })), ...(route.page === 'overview' ? [] : [{ title: routeLabel(route) }])]
-    : [{ title: area?.label }, ...ancestors.map(title => ({ title })), ...(routeLabel(route) !== area?.label ? [{ title: routeLabel(route) }] : [])]
+    : [{ title: area?.label }, ...ancestors.map(title => ({ title })), ...(routeLabel(route) !== area?.label && !(route.area === 'ai' && route.page === 'dashboard') ? [{ title: routeLabel(route) }] : [])]
   const toggleLabel = compactWindow ? '打开导航目录' : sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'
 
   return <div className={`workspace-shell${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>

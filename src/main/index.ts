@@ -13,7 +13,7 @@ import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import Database from 'better-sqlite3'
 import simpleGit from 'simple-git'
 import { QuickBuildOutputReader, validateQuickBuildArtifact } from './quick-build'
@@ -28,6 +28,10 @@ import { RendererMemoryDiagnostics } from './renderer-memory-diagnostics'
 import { requestCommitMessageSuggestion, type CommitMessageSuggestion } from './ai-commit-message-assistant'
 import { requestConflictResolutionSuggestion, type ConflictResolutionSuggestion } from './ai-conflict-assistant'
 import { requestReleaseSuggestion, type ReleaseSuggestion } from './ai-release-assistant'
+import { inspectServices, checkLocalService, saveServices, readEffectiveAiSettings } from './ai-services'
+import { WorkAssistantService } from './work-assistant'
+import type { WorkAssistantRequest } from '../shared/work-assistant'
+import type { AiServicePreferences, LocalModelService } from '../shared/ai-services'
 import { getRedactedAiSettings, readAiSettingsFile, writeAiSettingsFile, type AiSettings, type RedactedAiSettings } from './ai-settings'
 import { findLocalAiCommand, inspectAiRuntime, inspectCodexRuntime, requestAiText, type AiRuntimeStatus } from './ai-runtime'
 import {
@@ -404,6 +408,8 @@ import {
   type RsaPrivateKeyRecord,
   type RsaPrivateKeyUpdateInput
 } from './rsa-private-keys'
+import { exportRsaPrivateKeys, importRsaPrivateKeys } from './rsa-private-key-transfer'
+import type { RsaPrivateKeyExportInput, RsaPrivateKeyImportInput } from '../shared/rsa-private-key-transfer'
 import { migrateDockerTables } from './docker'
 import { createDockerIpcService, registerDockerIpc } from './docker-ipc'
 import { readSshConfigFile, writeSshConfigFile, type SshConfigFile } from './ssh-config'
@@ -505,6 +511,12 @@ import {
 } from './release-publish-tasks'
 import {
   bindProjectService as bindProjectServiceRecord,
+  unbindProjectService,
+  listUnboundProjectServices,
+  removeLocalServiceDomain,
+  restoreLocalServiceDomain,
+  type LocalServiceDomainInput,
+  type ProjectServiceBindingInput,
   addServiceDomain as addServiceDomainRecord,
   deployVercelStaticProjectForService,
   deleteServiceEnvVar as deleteServiceEnvVarRecord,
@@ -1580,7 +1592,7 @@ function explainReleaseOutput(task: RepositoryReleasePublishTaskSnapshot, line: 
 
   if (lower.includes('building zip') || lower.includes('.zip')) {
     setReleaseTaskPhase(task, '生成 ZIP 更新包', 8)
-    setReleaseTaskHint(task, '正在生成 ZIP 更新包，这是 macOS 自动更新会用到的文件。')
+    setReleaseTaskHint(task, '正在生成兼容旧版更新器的 ZIP 包。新版 ForgeDesk 在 Mac 上下载 DMG。')
     return
   }
 
@@ -3717,7 +3729,7 @@ async function createMonthlyPerformancePreview(input: MonthlyPerformancePreviewI
     startDate: range.startDate,
     endDate: range.endDate
   })
-  const settings = await readAiSettingsFile(app.getPath('userData'))
+  const settings = await readEffectiveAiSettings(app.getPath('userData'))
 
   return requestMonthlyPerformancePreview({
     settings,
@@ -3785,7 +3797,7 @@ async function sendMonthlyPerformanceSessionMessage(input: MonthlyPerformanceSes
   let session = updateMonthlyPerformanceSessionScopeRecord(input)
   session = appendMonthlyPerformanceMessages(getDatabase(), session.id, [{ role: 'user', content: input.content }])
 
-  const settings = await readAiSettingsFile(app.getPath('userData'))
+  const settings = await readEffectiveAiSettings(app.getPath('userData'))
   const assistantContent = await requestMonthlyPerformanceChat({
     settings,
     projectName: session.projectName,
@@ -4382,11 +4394,12 @@ async function switchRepositoryBranch(repositoryId: string, input: GitBranchSwit
 const serviceMonitorRetentionDays = 30
 let serviceMonitorTimer: NodeJS.Timeout | null = null
 let serviceMonitorRunning = false
-const serviceHealthChecker = new ServiceHealthChecker(projectIds => {
+function broadcastProjectOperations(projectIds: string[]): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) for (const projectId of projectIds) window.webContents.send('project:operations:updated', projectId)
   }
-})
+}
+const serviceHealthChecker = new ServiceHealthChecker(broadcastProjectOperations)
 
 function getServiceMonitorCutoffIso(): string {
   return new Date(Date.now() - serviceMonitorRetentionDays * 24 * 60 * 60 * 1000).toISOString()
@@ -4824,7 +4837,7 @@ function listRepositoryDeploymentApprovals(repositoryId: string): DeploymentAppr
 async function suggestRepositoryConflictResolution(repositoryId: string, filePath: string): Promise<ConflictResolutionSuggestion> {
   const repository = getRepositoryOrThrow(repositoryId)
   const content = await readFile(resolveRepositoryFilePath(repository, filePath), 'utf8')
-  const settings = await readAiSettingsFile(app.getPath('userData'))
+  const settings = await readEffectiveAiSettings(app.getPath('userData'))
 
   return requestConflictResolutionSuggestion({
     settings,
@@ -4836,7 +4849,7 @@ async function suggestRepositoryConflictResolution(repositoryId: string, filePat
 
 async function suggestRepositoryCommitMessage(repositoryId: string, input: GitCommitMessageInput): Promise<CommitMessageSuggestion> {
   const repository = getRepositoryOrThrow(repositoryId)
-  const settings = await readAiSettingsFile(app.getPath('userData'))
+  const settings = await readEffectiveAiSettings(app.getPath('userData'))
   const paths = input.paths
 
   if (paths.length === 0) {
@@ -5032,7 +5045,7 @@ async function prepareRepositoryRelease(repositoryId: string, input: RepositoryR
 
 async function suggestRepositoryRelease(repositoryId: string, input: RepositoryReleaseSuggestionInput = {}): Promise<ReleaseSuggestion> {
   const preparation = await prepareRepositoryRelease(repositoryId, input)
-  const settings = await readAiSettingsFile(app.getPath('userData'))
+  const settings = await readEffectiveAiSettings(app.getPath('userData'))
 
   return requestReleaseSuggestion({
     settings,
@@ -6408,7 +6421,7 @@ async function suggestProjectDeployment(
   input: { provider: DeploymentProviderType; sourceMode: DeploymentSourceMode }
 ): Promise<ProjectDeploymentSuggestion> {
   const inspection = await getProjectDeploymentInspection(repositoryId)
-  const settings = await readAiSettingsFile(app.getPath('userData'))
+  const settings = await readEffectiveAiSettings(app.getPath('userData'))
 
   return requestProjectDeploymentSuggestion({
     settings,
@@ -6756,6 +6769,9 @@ async function startProjectDeploymentTask(input: { projectId: string; targetId: 
 
   if ((config.provider === 'vercel' || config.provider === 'railway') && !resolvedTarget.serviceId) {
     throw new Error(`当前目标还没有绑定 ${config.provider === 'vercel' ? 'Vercel' : 'Railway'} 服务，请先在项目设置 / 服务配置中绑定已有平台项目或服务`)
+  }
+  if (resolvedTarget.serviceId && getDatabase().prepare('SELECT id FROM global_services WHERE id = ? AND locally_unbound = 1').get(resolvedTarget.serviceId)) {
+    throw new Error('发布目标关联的服务已解绑，请先在项目设置的「运行配置」中重新绑定')
   }
 
   const task = createProjectDeploymentTask({ projectId: input.projectId, target: resolvedTarget, config })
@@ -7912,7 +7928,7 @@ ipcMain.handle('project:services:list', async (_event, projectId: string): Promi
 
 function broadcastServiceBindings(serviceId: string): void {
   const projectIds = getDatabase().prepare('SELECT project_id FROM project_service_bindings WHERE service_id = ?').all(serviceId) as { project_id: string }[]
-  for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) for (const { project_id } of projectIds) window.webContents.send('project:operations:updated', project_id)
+  broadcastProjectOperations(projectIds.map(row => row.project_id))
 }
 ipcMain.handle('project:service:save', async (_event, input: ProjectServiceInput): Promise<ProjectServiceRecord> => {
   const service = saveProjectServiceRecord(getDatabase(), input)
@@ -7924,10 +7940,34 @@ ipcMain.handle('service:external-project:alias:save', async (_event, input: Serv
   saveServiceExternalProjectAliasRecord(getDatabase(), input)
 )
 
-ipcMain.handle('project:service:bind', async (_event, input: { projectId: string; serviceId: string; repositoryId?: string }): Promise<ProjectServiceRecord[]> => {
+ipcMain.handle('project:service:bind', async (_event, input: ProjectServiceBindingInput): Promise<ProjectServiceRecord[]> => {
   const services = bindProjectServiceRecord(getDatabase(), input)
   broadcastServiceBindings(input.serviceId)
   return services
+})
+
+ipcMain.handle('project:services:unbound', (_event, projectId: string) => listUnboundProjectServices(getDatabase(), projectId))
+
+ipcMain.handle('project:service:unbind', (_event, input: ProjectServiceBindingInput) => {
+  const db = getDatabase()
+  const deploying = Array.from(projectDeploymentTasks.values()).some(task =>
+    task.status === 'running' && getProjectDeploymentTarget(db, task.targetId)?.serviceId === input.serviceId
+  )
+  if (deploying) throw new Error('此服务正在发布，请等待发布结束后再解绑')
+  unbindProjectService(db, input)
+  broadcastProjectOperations([input.projectId])
+})
+
+ipcMain.handle('project:service:domain:remove-local', (_event, input: LocalServiceDomainInput) => {
+  const service = removeLocalServiceDomain(getDatabase(), input)
+  broadcastProjectOperations([input.projectId])
+  return service
+})
+
+ipcMain.handle('project:service:domain:restore-local', (_event, input: LocalServiceDomainInput) => {
+  const service = restoreLocalServiceDomain(getDatabase(), input)
+  broadcastProjectOperations([input.projectId])
+  return service
 })
 
 ipcMain.handle('project:directory:summaries', (_event, input: { projectIds: string[] }) => readProjectDirectorySummaries(input, {
@@ -8285,11 +8325,36 @@ registerGitIpc('gpg:configure-git-signing', async (_event, fingerprint: string):
   return getGitSetupStatus()
 })
 
+ipcMain.handle('ai-services:inspect', (_event, draft?: AiServicePreferences) => inspectServices(app.getPath('userData'), {}, draft))
+ipcMain.handle('ai-services:check-local', (_event, item: LocalModelService) => checkLocalService(item))
+ipcMain.handle('ai-services:save', (_event, input: AiServicePreferences) => saveServices(app.getPath('userData'), input))
+
+const workAssistants = new Map<number, WorkAssistantService>()
+ipcMain.handle('work-assistant:ask', (event, input: WorkAssistantRequest) => {
+  const id = event.sender.id
+  let assistant = workAssistants.get(id)
+  if (!assistant) {
+    const userData = app.getPath('userData')
+    assistant = new WorkAssistantService(userData, {
+      read: readEffectiveAiSettings, request: requestAiText, codexHome: () => resolveCodexHome(userData)
+    })
+    workAssistants.set(id, assistant)
+    event.sender.once('destroyed', () => {
+      workAssistants.get(id)?.cancel()
+      workAssistants.delete(id)
+    })
+  }
+  return assistant.ask(input)
+})
+ipcMain.handle('work-assistant:cancel', (event, requestId: string) => {
+  if (typeof requestId === 'string') workAssistants.get(event.sender.id)?.cancel(requestId)
+})
+
 ipcMain.handle('settings:ai:get', async (): Promise<RedactedAiSettings> => getRedactedAiSettings(await readAiSettingsFile(app.getPath('userData'))))
 
 ipcMain.handle('settings:ai:connect-codex-api', async (): Promise<RedactedAiSettings> => {
   const service = await getCodexApiServiceIntegrationSettings(app.getPath('userData'))
-  const current = await readAiSettingsFile(app.getPath('userData'))
+  const current = await readAiSettingsFile(app.getPath('userData'), true)
   const settings = await writeAiSettingsFile(app.getPath('userData'), {
     ...current,
     enabled: true,
@@ -8303,7 +8368,7 @@ ipcMain.handle('settings:ai:connect-codex-api', async (): Promise<RedactedAiSett
 
 ipcMain.handle('settings:ai:sync-codex-api', async (): Promise<RedactedAiSettings> => {
   const service = await getCodexApiServiceIntegrationSettings(app.getPath('userData'))
-  const current = await readAiSettingsFile(app.getPath('userData'))
+  const current = await readAiSettingsFile(app.getPath('userData'), true)
   const settings = await writeAiSettingsFile(app.getPath('userData'), {
     ...current,
     provider: 'codex-local-api',
@@ -8644,10 +8709,11 @@ ipcMain.handle('codex:tasks:environment', async (_event, taskId: string): Promis
 ipcMain.handle('settings:ai:models:openrouter', async (): Promise<OpenRouterModel[]> => listOpenRouterModels())
 
 ipcMain.handle('settings:ai:save', async (_event, input: Partial<AiSettings>): Promise<RedactedAiSettings> => {
-  const currentSettings = await readAiSettingsFile(app.getPath('userData'))
+  const currentSettings = await readAiSettingsFile(app.getPath('userData'), true)
   const nextSettings = await writeAiSettingsFile(app.getPath('userData'), {
     ...currentSettings,
     ...input,
+    services: currentSettings.services,
     apiKey: input.apiKey === undefined ? currentSettings.apiKey : input.apiKey
   })
 
@@ -8659,7 +8725,7 @@ ipcMain.handle('overview:snapshot:get', async (): Promise<OverviewSnapshot> => r
 ipcMain.handle('market-data:snapshot', async (_event, period?: MarketPeriod) => getMarketDataSnapshot(app.getPath('userData'), period ?? '1M'))
 
 ipcMain.handle('overview:news:refresh', async (): Promise<OverviewNewsReport> => {
-  const settings = await readAiSettingsFile(app.getPath('userData'))
+  const settings = await readEffectiveAiSettings(app.getPath('userData'))
   return refreshOverviewNews(app.getPath('userData'), settings)
 })
 
@@ -8698,7 +8764,7 @@ ipcMain.handle('overview:projects:refresh', async (): Promise<OverviewProjectRep
       }
     })
   )
-  const settings = await readAiSettingsFile(app.getPath('userData'))
+  const settings = await readEffectiveAiSettings(app.getPath('userData'))
   return summarizeOverviewProjects(app.getPath('userData'), settings, contexts)
 })
 
@@ -9100,6 +9166,31 @@ ipcMain.handle('quick-build:cancel', async (): Promise<QuickBuildTaskSnapshot> =
 ipcMain.handle('quick-build:restart-app', async (_event, input?: QuickBuildRestartInput): Promise<QuickBuildRestartResult> => restartQuickBuildApp(input))
 
 ipcMain.handle('tools:rsa-private-keys:list', async (): Promise<RsaPrivateKeyRecord[]> => listRsaPrivateKeyRecords(getDatabase()))
+
+ipcMain.handle('tools:rsa-private-keys:import', (_event, input: RsaPrivateKeyImportInput) => {
+  return importRsaPrivateKeys(getDatabase(), input)
+})
+
+ipcMain.handle('tools:rsa-private-keys:export', async (_event, input: RsaPrivateKeyExportInput) => {
+  const isPem = input.format === 'pem'
+  const extension = isPem ? 'pem' : 'fdrsa'
+  const result = await dialog.showSaveDialog({
+    title: isPem ? '导出加密 RSA 私钥' : '导出 RSA 私钥备份',
+    defaultPath: join(app.getPath('documents'), `ForgeDesk-RSA-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.${extension}`),
+    filters: [{ name: isPem ? '加密 PKCS#8 私钥' : 'ForgeDesk RSA 加密备份', extensions: [extension] }]
+  })
+  if (result.canceled || !result.filePath) return null
+
+  const { content, count } = await exportRsaPrivateKeys(getDatabase(), input)
+  const temporaryPath = join(dirname(result.filePath), `.forgedesk-${randomUUID()}.tmp`)
+  try {
+    await writeFile(temporaryPath, content, { flag: 'wx', mode: 0o600 })
+    await rename(temporaryPath, result.filePath)
+  } finally {
+    await rm(temporaryPath, { force: true })
+  }
+  return { count }
+})
 
 ipcMain.handle('tools:rsa-private-keys:create', async (_event, input: RsaPrivateKeyCreateInput): Promise<RsaPrivateKeyRecord> => {
   return createRsaPrivateKeyRecord(getDatabase(), input)

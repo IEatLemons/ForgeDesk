@@ -1,16 +1,15 @@
 import { memo, useState } from 'react'
 import { Button, Card, Dropdown, Popover, Select, Tag, Tooltip, Typography } from 'antd'
-import { ArrowRightOutlined, BranchesOutlined, CloudOutlined, DownOutlined, InfoCircleOutlined, MoreOutlined, StarFilled, StarOutlined, WarningOutlined } from '@ant-design/icons'
+import { ArrowRightOutlined, BranchesOutlined, CheckSquareOutlined, CloudOutlined, DownOutlined, InfoCircleOutlined, MoreOutlined, StarFilled, StarOutlined, WarningOutlined } from '@ant-design/icons'
 import type { ProjectDirectoryRow } from './project-directory-model'
 import type { PortfolioAssessment } from './project-portfolio-view'
-import type { ProjectDirectorySummary } from '../../shared/project-directory'
-import { taskSummaryLabels, type TaskSummaryFilter } from '../../shared/project-directory'
-import { isOperationsStale } from '../../shared/project-operations'
-import { runtimeStaleAfterMs } from '../../shared/project-runtime'
+import { taskSummaryLabels, type ProjectDirectorySummary, type TaskSummaryFilter } from '../../shared/project-directory.js'
+import { isOperationsStale } from '../../shared/project-operations.js'
+import { runtimeStaleAfterMs } from '../../shared/project-runtime.js'
 import type { Project, ProjectService, ServiceDeploymentSummary } from './data'
-import { deploymentLabel, domainHealth, latestDeployment, operationsEnvironmentOrder, operationsServiceOrder, operationsUrl } from './project-operations-view'
-import { getMonitorableServiceDomains } from './service-monitor-view'
-import { globalPage, projectPage, type AppRoute } from './workspace-navigation'
+import { deploymentLabel, domainHealth, latestDeployment, operationsEnvironmentOrder, operationsServiceOrder, operationsUrl } from './project-operations-view.js'
+import { getMonitorableServiceDomains } from './service-monitor-view.js'
+import { globalPage, projectPage, type AppRoute } from './workspace-navigation.js'
 
 const stamp = (value?: string | null) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : '尚未同步'
 function shortStamp(value?: string | null): string {
@@ -116,31 +115,71 @@ function DevelopmentPulse({ row, onNavigate }: { row: ProjectDirectoryRow; onNav
   return <section className="portfolio-development" aria-label="开发摘要"><div className="portfolio-section-heading"><span><BranchesOutlined />开发</span><Button type="link" size="small" onClick={() => onNavigate(projectPage(row.id, 'repositories'))}>{row.repositories.length ? '查看代码' : '配置仓库'}</Button></div>{main ? <><div className="portfolio-development-metrics"><span><strong>{row.stats.unavailable === row.repositories.length ? '—' : row.changed}</strong> 仓库有改动</span><span><strong>{row.stats.unavailable === row.repositories.length ? '—' : row.ahead}</strong> 仓库未推送</span></div><Tooltip title={`${row.repositories.length} 个仓库 · 最近扫描缓存，未主动 Fetch${main.scanError ? ` · ${main.scanError}` : ''}`}><span className="portfolio-caption portfolio-branch">{row.stats.unavailable ? `${row.stats.unavailable} 个仓库无法读取` : `${row.repositories.length} 个仓库`}{main.currentBranch ? ` · ${main.currentBranch}` : ''} · 扫描缓存</span></Tooltip>{main.latestCommit && !['No commits yet', '不可用'].includes(main.latestCommit) ? <Tooltip title={`最近扫描到的提交：${main.latestCommit}`}><span className="portfolio-caption portfolio-branch">提交：{main.latestCommit}</span></Tooltip> : null}</> : <span className="portfolio-secondary">尚未识别代码仓库</span>}</section>
 }
 
-type Props = { row: ProjectDirectoryRow; assessment: PortfolioAssessment; project: Project; summary?: ProjectDirectorySummary; groups: { label: string; value: string }[]; favoriteBusy: boolean; onOpen: (id: string) => void; onNavigate: (route: AppRoute) => void; onFavorite: (project: Project) => void; onGroup: (id: string, group: string) => void; onArchive: (project: Project) => void; onWindow: (id: string) => void; onDelete: (id: string) => void; readError: string }
+type Props = {
+  row: ProjectDirectoryRow
+  compact: boolean
+  assessment: PortfolioAssessment
+  summary?: ProjectDirectorySummary
+  groups: { label: string; value: string }[]
+  favoriteBusy: boolean
+  onOpen: (id: string) => void
+  onNavigate: (route: AppRoute) => void
+  onFavorite: (project: Project) => void
+  onGroup: (id: string, group: string) => void
+  onArchive: (project: Project) => void
+  onWindow: (id: string) => void
+  onDelete: (id: string) => void
+  readError: string
+}
+
 export const ProjectDirectoryCard = memo(function ProjectDirectoryCard(props: Props) {
-  const { project, summary, onNavigate, assessment } = props
+  const { row, summary, onNavigate, assessment, compact } = props
+  const { project } = row
   const [groupOpen, setGroupOpen] = useState(false)
   const tasks = summary?.tasks, tasksError = props.readError || tasks?.error
   const group = props.groups.find(item => item.value === (project.groupId ?? '__ungrouped__'))?.label || '未分组'
   const active = !!tasks?.active && !!tasks.counts && !tasksError
   const taskLink = (filter: TaskSummaryFilter) => onNavigate({ ...projectPage(project.id, 'tasks'), taskSummaryFilter: filter })
+  const hasRuntime = !!summary && (!!summary.operations?.services.length || !!summary.servers.length)
   const tone = [...project.id].reduce((hash, char) => hash + char.charCodeAt(0), 0) % 4
   const concerns = [...assessment.concerns].sort((a, b) => a.priority - b.priority)
   const concernList = <div className="portfolio-concern-list">{concerns.map((concern, index) => <button key={index} onClick={() => onNavigate(concern.route)}>{concern.label}<ArrowRightOutlined /></button>)}</div>
-  const hasRuntime = !!summary && (!!summary.operations?.services.length || !!summary.servers.length)
-  return <Card className={`project-directory-card portfolio-project-card status-${assessment.rank}`} data-project-id={project.id}>
+  return <Card className={`project-directory-card portfolio-project-card status-${assessment.rank}${compact ? ' is-compact' : ''}`} data-project-id={project.id}>
     <header className="directory-card-heading"><div className={`directory-project-avatar avatar-tone-${tone}`}>{(Array.from(project.name)[0] || 'P').toLocaleUpperCase()}</div><div className="directory-project-identity"><Tooltip title={<>{project.name}<br />{project.workspacePath}</>}><button className="directory-project-title" onClick={() => props.onOpen(project.id)}>{project.name}</button></Tooltip><div className="portfolio-identity-meta"><Popover title="项目分组" trigger="click" open={groupOpen} onOpenChange={setGroupOpen} content={<Select aria-label={`项目分组：${project.name}`} style={{ width: 200 }} value={project.groupId ?? '__ungrouped__'} options={props.groups} onChange={value => { props.onGroup(project.id, value); setGroupOpen(false) }} />}><button className="directory-group-label" title={group} aria-label={`更改项目分组：${project.name}`}><span>{group}</span><DownOutlined /></button></Popover><span className={`portfolio-status-pill status-${assessment.rank}`}><i />{assessment.label}</span></div></div><div className="directory-card-tools"><Tooltip title={project.isFavorite ? '取消收藏' : '收藏'}><Button size="small" aria-label={`${project.isFavorite ? '取消收藏' : '收藏'}项目 ${project.name}`} aria-pressed={project.isFavorite} type="text" icon={project.isFavorite ? <StarFilled /> : <StarOutlined />} loading={props.favoriteBusy} onClick={() => props.onFavorite(project)} /></Tooltip><Dropdown trigger={['click']} menu={{ items: [{ key: 'window', label: '独立窗口' }, { key: 'archive', label: project.archivedAt ? '恢复项目' : '归档项目' }, { key: 'delete', label: '删除项目', danger: true }], onClick: ({ key }) => key === 'window' ? props.onWindow(project.id) : key === 'archive' ? props.onArchive(project) : props.onDelete(project.id) }}><Button size="small" type="text" icon={<MoreOutlined />} aria-label={`更多项目操作：${project.name}`} /></Dropdown></div></header>
 
-    {concerns.length ? <div className="portfolio-card-concern"><Tooltip title={concerns[0].label}><button className={`concern-${concerns[0].kind}`} onClick={() => onNavigate(concerns[0].route)}>{concerns[0].kind === 'attention' ? <WarningOutlined /> : <InfoCircleOutlined />}<span>{concerns[0].label}</span><ArrowRightOutlined /></button></Tooltip>{concerns.length > 1 ? <Popover title="项目关注事项" trigger="click" content={concernList}><Button type="text" size="small">另 {concerns.length - 1} 项</Button></Popover> : null}</div> : <div className="portfolio-card-concern portfolio-caption">{summary ? '当前记录中暂无需要处理的事项' : '正在读取项目摘要…'}</div>}
-    <section className={`directory-task-section${!active ? ' is-unavailable' : ''}`} aria-label="任务摘要">
-      <div className="portfolio-section-heading"><span>任务交付</span>{active ? <Button type="link" size="small" onClick={() => onNavigate(projectPage(project.id, 'tasks'))}>全部任务</Button> : null}</div>
-      {tasksError ? <div className="directory-inline-notice is-warning"><Tooltip title={tasksError}><span><WarningOutlined />任务状态未知</span></Tooltip><Button type="link" size="small" onClick={() => onNavigate(projectPage(project.id, 'tasks'))}>查看任务</Button></div> : !tasks ? <div className="directory-inline-notice"><span>正在读取任务…</span></div> : !active ? <div className="directory-inline-notice"><span>任务工作区尚未初始化</span><Button type="link" size="small" onClick={() => onNavigate(globalPage('tasks'))}>前往核对</Button></div> : <>
-        <div className="directory-task-metrics">{(['todo', 'doing', 'done'] as TaskSummaryFilter[]).map(filter => <button key={filter} className="directory-task-metric" onClick={() => taskLink(filter)} aria-label={`${project.name} ${taskSummaryLabels[filter]} ${tasks.counts![filter]}`}><span>{taskSummaryLabels[filter]}</span><strong>{tasks.counts![filter]}</strong></button>)}</div>
-        <div className="directory-task-attention">{(['urgent', 'overdue', 'blocked'] as TaskSummaryFilter[]).filter(filter => tasks.counts![filter] > 0).map(filter => <button key={filter} className="directory-task-metric is-secondary needs-attention" onClick={() => taskLink(filter)} aria-label={`${project.name} ${taskSummaryLabels[filter]} ${tasks.counts![filter]}`}><span>{taskSummaryLabels[filter]}</span><strong>{tasks.counts![filter]}</strong></button>)}{tasks.counts!.awaitingParentCompletion ? <Button type="link" size="small" onClick={() => taskLink('awaitingParentCompletion')}>待完成父任务 {tasks.counts!.awaitingParentCompletion}</Button> : null}</div>
-      </>}
-    </section>
-    <DevelopmentPulse row={props.row} onNavigate={onNavigate} />
-    <section className="portfolio-runtime" aria-label="运行概况"><div className="portfolio-section-heading"><span><CloudOutlined />线上运行{hasRuntime ? <small>{(summary?.operations?.services.length ?? 0) + (summary?.servers.length ?? 0)} 个服务</small> : null}</span><Button type="link" size="small" onClick={() => onNavigate(projectPage(project.id, 'environments'))}>查看运行</Button></div><RuntimePulse summary={summary} projectId={project.id} onNavigate={onNavigate} />{hasRuntime ? <details className="portfolio-runtime-details"><summary>运行明细<span>部署 · 环境 · 域名 · 日志</span></summary><DirectoryRuntimeSummary summary={summary} projectId={project.id} onNavigate={onNavigate} /></details> : null}</section>
-    <footer className="directory-card-footer"><Tooltip title={active ? `任务读取：${stamp(tasks.updatedAt)}` : project.workspacePath}><span className="directory-check-stamp">{project.owner ? `负责人 · ${project.owner}` : active ? `任务 · ${shortStamp(tasks.updatedAt)}` : '项目空间'}</span></Tooltip><Button type="link" size="small" onClick={() => props.onOpen(project.id)}>进入项目<ArrowRightOutlined /></Button></footer>
+    {concerns.length ? <div className="portfolio-card-concern">
+      <Tooltip title={concerns[0].label}>
+        <button className={`concern-${concerns[0].kind}`} onClick={() => onNavigate(concerns[0].route)}>
+          {concerns[0].kind === 'attention' ? <WarningOutlined /> : <InfoCircleOutlined />}
+          <span>{concerns[0].label}</span><ArrowRightOutlined />
+        </button>
+      </Tooltip>
+      {concerns.length > 1 && <Popover title="项目关注事项" trigger="click" content={concernList}>
+        <Button type="text" size="small">另 {concerns.length - 1} 项</Button>
+      </Popover>}
+    </div> : (!compact || !summary) && <div className="portfolio-card-concern portfolio-caption">
+      {summary ? '当前记录中暂无需要处理的事项' : '正在读取项目摘要…'}
+    </div>}
+    {!compact && <>
+      <section className={`directory-task-section${!active ? ' is-unavailable' : ''}`} aria-label="任务摘要">
+        <div className="portfolio-section-heading"><span>任务交付</span>{active ? <Button type="link" size="small" onClick={() => onNavigate(projectPage(project.id, 'tasks'))}>全部任务</Button> : null}</div>
+        {tasksError ? <div className="directory-inline-notice is-warning"><Tooltip title={tasksError}><span><WarningOutlined />任务状态未知</span></Tooltip><Button type="link" size="small" onClick={() => onNavigate(projectPage(project.id, 'tasks'))}>查看任务</Button></div> : !tasks ? <div className="directory-inline-notice"><span>正在读取任务…</span></div> : !active ? <div className="directory-inline-notice"><span>任务工作区尚未初始化</span><Button type="link" size="small" onClick={() => onNavigate(globalPage('tasks'))}>前往核对</Button></div> : <>
+          <div className="directory-task-metrics">{(['todo', 'doing', 'done'] as TaskSummaryFilter[]).map(filter => <button key={filter} className="directory-task-metric" onClick={() => taskLink(filter)} aria-label={`${project.name} ${taskSummaryLabels[filter]} ${tasks.counts![filter]}`}><span>{taskSummaryLabels[filter]}</span><strong>{tasks.counts![filter]}</strong></button>)}</div>
+          <div className="directory-task-attention">{(['urgent', 'overdue', 'blocked'] as TaskSummaryFilter[]).filter(filter => tasks.counts![filter] > 0).map(filter => <button key={filter} className="directory-task-metric is-secondary needs-attention" onClick={() => taskLink(filter)} aria-label={`${project.name} ${taskSummaryLabels[filter]} ${tasks.counts![filter]}`}><span>{taskSummaryLabels[filter]}</span><strong>{tasks.counts![filter]}</strong></button>)}{tasks.counts!.awaitingParentCompletion ? <Button type="link" size="small" onClick={() => taskLink('awaitingParentCompletion')}>待完成父任务 {tasks.counts!.awaitingParentCompletion}</Button> : null}</div>
+        </>}
+      </section>
+      <DevelopmentPulse row={row} onNavigate={onNavigate} />
+      <section className="portfolio-runtime" aria-label="运行概况"><div className="portfolio-section-heading"><span><CloudOutlined />线上运行{hasRuntime ? <small>{(summary?.operations?.services.length ?? 0) + (summary?.servers.length ?? 0)} 个服务</small> : null}</span><Button type="link" size="small" onClick={() => onNavigate(projectPage(project.id, 'environments'))}>查看运行</Button></div><RuntimePulse summary={summary} projectId={project.id} onNavigate={onNavigate} />{hasRuntime ? <details className="portfolio-runtime-details"><summary>运行明细<span>部署 · 环境 · 域名 · 日志</span></summary><DirectoryRuntimeSummary summary={summary} projectId={project.id} onNavigate={onNavigate} /></details> : null}</section>
+    </>}
+    <footer className="directory-card-footer">
+      {compact ? <div className="directory-card-shortcuts">
+        <Button type="text" size="small" icon={<CheckSquareOutlined />} onClick={() => onNavigate(projectPage(project.id, 'tasks'))}>任务</Button>
+        <Button type="text" size="small" icon={<BranchesOutlined />} onClick={() => onNavigate(projectPage(project.id, 'repositories'))}>代码</Button>
+        <Button type="text" size="small" icon={<CloudOutlined />} onClick={() => onNavigate(projectPage(project.id, 'environments'))}>运行</Button>
+      </div> : <Tooltip title={active ? `任务读取：${stamp(tasks.updatedAt)}` : project.workspacePath}>
+        <span className="directory-check-stamp">{project.owner ? `负责人 · ${project.owner}` : active ? `任务 · ${shortStamp(tasks.updatedAt)}` : '项目空间'}</span>
+      </Tooltip>}
+      <Button type="link" size="small" onClick={() => props.onOpen(project.id)}>进入项目<ArrowRightOutlined /></Button>
+    </footer>
   </Card>
 })

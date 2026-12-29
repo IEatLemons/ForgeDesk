@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createAppUpdateViewModel } from './app-update-view.js'
+import { createAppUpdateViewModel, getUpdateSnoozeUntil, updateSnoozeMs, updateStatusLabel } from './app-update-view.js'
 
 describe('createAppUpdateViewModel', () => {
   it('shows the installed version when no update is active', () => {
@@ -26,6 +26,35 @@ describe('createAppUpdateViewModel', () => {
     assert.equal(view.description, '重启 ForgeDesk 后会完成安装。')
     assert.equal(view.primaryAction, 'install')
     assert.equal(view.primaryLabel, '重启安装')
+  })
+
+  it('does not promise automatic installation on the manual macOS channel', () => {
+    const base = { currentVersion: '1.4.0', availableVersion: '1.4.1', installMode: 'manual-dmg' } as const
+    const downloading = createAppUpdateViewModel({ ...base, status: 'downloading' })
+    assert.equal(downloading.primaryAction, 'busy')
+    assert.doesNotMatch(downloading.description, /重启/)
+    const ready = createAppUpdateViewModel({ ...base, status: 'downloaded' })
+    assert.equal(ready.primaryAction, 'install')
+    assert.equal(ready.primaryLabel, '打开安装包')
+    assert.match(ready.description, /退出 ForgeDesk.*应用程序.*替换/)
+  })
+
+  it('keeps the status bar quiet until there is an actual update', () => {
+    const state = { currentVersion: '1.4.0' }
+    assert.equal(updateStatusLabel({ ...state, status: 'checking' }), '')
+    assert.equal(updateStatusLabel({ ...state, status: 'not-available' }), '')
+    assert.equal(updateStatusLabel({ ...state, status: 'downloading', percent: 27.9 }), '下载 28%')
+    assert.equal(updateStatusLabel({ ...state, status: 'downloaded' }), '待安装')
+  })
+
+  it('resumes reminders after an hour or immediately for a different release', () => {
+    const now = Date.now()
+    const until = now + updateSnoozeMs
+    const value = JSON.stringify({ version: '1.4.1', until })
+    assert.equal(getUpdateSnoozeUntil(value, '1.4.1', now), until)
+    assert.equal(getUpdateSnoozeUntil(value, '1.4.1', until), 0)
+    assert.equal(getUpdateSnoozeUntil(value, '1.4.2', now), 0)
+    assert.equal(getUpdateSnoozeUntil('{', '1.4.1', now), 0)
   })
 
   it('keeps the install action disabled while checking or downloading', () => {

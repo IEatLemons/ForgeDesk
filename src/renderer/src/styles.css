@@ -2549,19 +2549,62 @@ body {
   min-width: 0;
 }
 
-.app-update-banner {
-  position: relative;
-  z-index: 1101;
-  margin: 10px 16px 0;
+.app-update-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
 }
 
-.app-update-banner .ant-alert-description {
-  max-width: 720px;
+.app-update-popover {
+  width: min(340px, calc(100vw - 56px));
+  max-height: calc(100vh - 114px);
+  overflow: auto;
+}
+
+.app-update-details {
+  display: grid;
+  gap: 12px;
+  max-width: 680px;
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+}
+
+.app-update-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--app-border);
+  font-size: 13px;
+}
+
+.app-update-meta,
+.app-update-details small,
+.app-update-description {
+  color: var(--app-muted);
+}
+
+.app-update-details strong {
+  font-size: 16px;
+}
+
+.app-update-details strong.is-error {
+  color: var(--danger-text);
 }
 
 .app-update-notes {
-  margin-bottom: 0 !important;
+  max-height: min(26vh, 230px);
+  overflow: auto;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--subtle-bg-strong);
   white-space: pre-wrap;
+  font-size: 13px;
+  user-select: text;
 }
 
 .app-status-bar {

@@ -1,7 +1,7 @@
 import { Alert, Button, Form, Input, Modal, Segmented, Select, Space } from 'antd'
 import { useState } from 'react'
 import { getErrorMessage } from './error-messages'
-import type { MonitorBinding, MonitorBindingInput } from '../../shared/project-monitor'
+import { monitorSiteUrl, type MonitorBinding, type MonitorBindingInput } from '../../shared/project-monitor'
 
 type ProjectOption = { id: string; name: string; archivedAt?: string | null }
 type HostOption = { id: string; name: string }
@@ -22,6 +22,7 @@ export function MonitorBindingDialog({ binding, projects, hosts, initialProjectI
   const [error, setError] = useState('')
   const initialValues = {
     ...(binding ?? { projectId: initialProjectId, environment: '生产' }),
+    siteUrl: binding?.siteUrl ?? '',
     groupMode: binding?.groupName == null ? 'auto' : binding.groupName ? 'named' : 'separate'
   }
   const projectOptions = projects.filter(project => !project.archivedAt || project.id === binding?.projectId)
@@ -65,6 +66,10 @@ export function MonitorBindingDialog({ binding, projects, hosts, initialProjectI
     <Form form={form} layout="vertical" disabled={Boolean(working)} initialValues={initialValues} onValuesChange={() => { setPreview(''); setError('') }}>
       <Form.Item label="ForgeDesk 项目" name="projectId" rules={[{ required: true }]}><Select placeholder="选择已有项目" options={projectOptions} /></Form.Item>
       <Form.Item label="部署环境" name="environment" rules={[{ required: true, whitespace: true }]}><Input maxLength={64} /></Form.Item>
+      <Form.Item label="访问域名（可选）" name="siteUrl" extra="仅填域名时默认使用 HTTPS。保存后可在项目名旁直接访问。"
+        rules={[{ validator: async (_, value) => { monitorSiteUrl(value) } }]}>
+        <Input allowClear maxLength={2048} placeholder="app.example.com 或 http://localhost:8080" />
+      </Form.Item>
       <Form.Item label="SSH 主机" name="hostId" rules={[{ required: true }]}><Select placeholder="选择 ForgeDesk 的 SSH 连接" options={hostOptions} /></Form.Item>
       <Form.Item label="Compose 项目" name="composeProject" rules={[{ required: true }, { pattern: /^[a-z0-9][a-z0-9_-]{0,62}$/, message: '请输入有效的 Compose 项目标识' }]}>
         <Input placeholder="例如 macmini-data" />
@@ -76,7 +81,7 @@ export function MonitorBindingDialog({ binding, projects, hosts, initialProjectI
           { label: '独立显示', value: 'separate' }
         ]} />
       </Form.Item>
-      {groupMode === 'named' && <Form.Item label="组名" name="groupName" rules={[{ required: true, whitespace: true }]}>
+      {groupMode === 'named' && <Form.Item label="组名" name="groupName" extra="填写「总组 > 项目」可按总组、项目、容器三级展开，例如 Car > DU。" rules={[{ required: true, whitespace: true }]}>
         <Input maxLength={64} placeholder="为要合并的部署填写相同组名" />
       </Form.Item>}
     </Form>

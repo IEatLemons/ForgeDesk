@@ -411,7 +411,8 @@ function createDatabase(): TestDatabase {
           get: () => undefined,
           run: (serviceId) => {
             for (let index = serviceDomains.length - 1; index >= 0; index -= 1) {
-              if (serviceDomains[index].service_id === serviceId) {
+              const key = sql.includes('WHERE id = ?') ? 'id' : 'service_id'
+              if (serviceDomains[index][key] === serviceId) {
                 serviceDomains.splice(index, 1)
               }
             }
@@ -432,10 +433,16 @@ function createDatabase(): TestDatabase {
             url,
             kind,
             enabled,
+            lastStatus,
+            lastStatusCode,
+            lastResponseMs,
+            lastCheckedAt,
+            lastError,
             createdAt,
             updatedAt
           ) => {
-            serviceDomains.push({
+            const existing = serviceDomains.find(item => item.id === id)
+            const next = {
               id,
               service_id: serviceId,
               environment_id: environmentId,
@@ -444,14 +451,16 @@ function createDatabase(): TestDatabase {
               url,
               kind,
               enabled,
-              last_status: 'unknown',
-              last_status_code: 0,
-              last_response_ms: 0,
-              last_checked_at: '',
-              last_error: '',
+              last_status: lastStatus,
+              last_status_code: lastStatusCode,
+              last_response_ms: lastResponseMs,
+              last_checked_at: lastCheckedAt,
+              last_error: lastError,
               created_at: createdAt,
               updated_at: updatedAt
-            })
+            }
+            if (existing) Object.assign(existing, next)
+            else serviceDomains.push(next)
           }
         }
       }
@@ -1059,6 +1068,7 @@ describe('service monitoring storage', () => {
       domains: [{ domain: 'app.example.com', environmentName: 'production', kind: 'custom', enabled: true }]
     })
 
+    assert.ok(synced)
     assert.equal(synced.id, existing.id)
     assert.deepEqual(
       synced.domains.map((domain) => `${domain.kind}:${domain.domain}`).sort(),
@@ -1095,6 +1105,7 @@ describe('service monitoring storage', () => {
       domains: [{ domain: 'api.up.railway.app', environmentName: 'production', kind: 'generated', enabled: true }]
     })
 
+    assert.ok(vercelService && railwayService)
     assert.equal(vercelService.domains.length, 0)
     assert.equal(railwayService.domains[0].kind, 'generated')
     assert.equal(isMonitorableServiceDomain(railwayService.domains[0], railwayService.provider), true)

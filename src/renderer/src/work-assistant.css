@@ -1,0 +1,132 @@
+/* Size to the pane, including when a terminal is docked. */
+.wa-legacy { height: calc(100dvh - var(--app-status-bar-height)); padding: 16px 24px; box-sizing: border-box; }
+.workspace-content .ai-chat-shell.codex-workbench { height: 100%; min-height: 0; padding-bottom: 0; }
+.wa-page {
+  height: 100%; min-height: 380px; display: flex; flex-direction: column; gap: 18px;
+  color: var(--app-text, #172033); container-type: inline-size;
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.wa-page h1, .wa-page h2, .wa-page h3, .wa-page p { margin: 0; color: inherit; }
+.wa-page button:not(.ant-btn) { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.wa-page button:disabled { cursor: default; }
+.wa-page button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.wa-page small, .wa-side p, .wa-head > span, .wa-disclosure { color: var(--app-muted); font-size: 12px; }
+.wa-head, .wa-head > div:last-child, .wa-input-tools, .wa-disclosure, .wa-side h2, .wa-turn-tools, .wa-byline, .wa-greeting {
+  display: flex; align-items: center; gap: 10px;
+}
+.wa-head { flex-wrap: wrap; gap: 8px 14px; }
+.wa-head h1 { font-size: 22px; font-weight: 650; }
+.wa-head > .ant-select { margin-left: auto; width: clamp(145px, 21cqi, 230px); }
+.wa-head > .ant-select + div { gap: 8px; }
+.wa-body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(276px, 29%, 360px); gap: 18px; flex: 1; min-height: 0; }
+.wa-chat, .wa-side { border: 1px solid var(--app-border); border-radius: 12px; background: var(--panel-bg, white); min-height: 0; min-width: 0; }
+.wa-chat { display: flex; flex-direction: column; }
+.wa-side, .wa-scroll { overflow-y: auto; overscroll-behavior: contain; }
+.wa-scroll { position: relative; flex: 1; padding: 24px clamp(16px, 3cqi, 42px); overflow-wrap: anywhere; }
+.wa-intro { max-width: 670px; margin: clamp(6px, 4vh, 54px) auto 0; }
+.wa-greeting { gap: 15px; margin-bottom: 24px; }
+.wa-greeting > span {
+  width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center;
+  background: var(--primary-soft); color: var(--primary); font-size: 23px; flex: none;
+}
+.wa-greeting h2 { font-size: 23px; font-weight: 650; }
+.wa-greeting p { color: var(--app-muted); margin-top: 3px; }
+.wa-page .wa-plan:not(.ant-btn) {
+  width: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 15px; padding: 19px 21px; border-radius: 10px;
+  background: linear-gradient(110deg, #204691, #285ed1); color: white;
+}
+.wa-plan > span, .wa-plan strong { display: flex; align-items: center; gap: 10px; }
+.wa-plan > span { font-size: 17px; font-weight: 600; }
+.wa-plan strong { font-size: 13px; margin-left: auto; color: #e6efff; font-weight: 450; }
+.wa-plan:hover:enabled { filter: brightness(1.1); }
+.wa-plan:disabled, .wa-quick button:disabled { opacity: .65; }
+.wa-quick { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; margin: 12px 0 14px; }
+.wa-page .wa-quick button:not(.ant-btn) {
+  border: 1px solid var(--app-border); border-radius: 10px; padding: 16px; min-width: 0;
+  display: grid; grid-template-columns: 22px auto; gap: 3px 9px; align-items: center;
+}
+.wa-quick .anticon { font-size: 17px; color: var(--primary); }
+.wa-quick small, .wa-task small { grid-column: 2; }
+.wa-quick button:not(.ant-btn):hover:enabled { border-color: var(--primary-border); background: var(--primary-surface); }
+.wa-compose { padding: 0 clamp(14px, 2cqi, 28px) 12px; }
+.wa-compose .ant-alert { margin-bottom: 8px; }
+.wa-input { border: 1px solid var(--app-border-strong); padding: 10px 12px; border-radius: 13px; box-shadow: var(--app-shadow); }
+.wa-input:focus-within { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft); }
+.wa-input textarea.ant-input { font-size: 15px; padding: 4px; resize: none; line-height: 1.65; }
+.wa-input-tools { margin: 8px 0 0; }
+.wa-page .wa-input-tools button:not(.ant-btn) {
+  display: flex; align-items: center; gap: 6px; min-width: 0; margin-right: auto; color: var(--app-muted); font-size: 12px;
+}
+.wa-input-tools button > span:not(.anticon) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wa-input-tools .anticon-thunderbolt, .wa-input-tools button:not(.ant-btn):hover span, .wa-task:hover strong { color: var(--primary); }
+.wa-input-tools small { flex: none; }
+.wa-disclosure { font-size: 11px; margin: 8px 2px 0; justify-content: space-between; }
+.wa-page button.wa-jump:not(.ant-btn) { display: none; flex-shrink: 0; color: var(--primary); font-size: 12px; }
+.wa-question { width: fit-content; max-width: 87%; margin: 0 0 22px auto; background: var(--primary-soft); white-space: pre-wrap; padding: 11px 16px; border-radius: 13px 13px 2px 13px; }
+.wa-turn { max-width: 820px; margin: 0 auto 28px; }
+.wa-turn:last-child { margin-bottom: 0; }
+.wa-byline { font-size: 12px; color: var(--app-muted); margin-bottom: 9px; }
+.wa-byline .anticon { color: var(--primary); font-size: 17px; }
+.wa-answer { line-height: 1.85; font-size: 15px; }
+.wa-answer h3 { margin: 10px 0 3px; font-size: 16px; }
+.wa-break { height: 8px; }
+.wa-page .wa-ref:not(.ant-btn) { display: inline; color: var(--primary); background: var(--primary-soft); padding: 0 5px; border-radius: 4px; font-size: 12px; margin: 0 3px; }
+.wa-turn-tools { margin-top: 10px; }
+.wa-turn-tools button, .wa-disclosure button { font-size: 12px; color: var(--app-muted); }
+.wa-side > section { padding: 18px 20px; }
+.wa-side > section + section { border-top: 1px solid var(--app-border-soft); }
+.wa-side h2 { font-size: 15px; font-weight: 620; justify-content: space-between; margin-bottom: 12px; }
+.wa-side h2 button { font-size: 12px; padding: 0; }
+.wa-side p { font-size: 13px; overflow-wrap: anywhere; }
+.wa-counts { display: grid; grid-template-columns: repeat(3,1fr); margin-top: 14px; }
+.wa-counts span { text-align: center; font-size: 12px; color: var(--app-muted); }
+.wa-counts span + span { border-left: 1px solid var(--app-border-soft); }
+.wa-counts b { display: block; color: var(--app-text); font-size: 21px; font-variant-numeric: tabular-nums; }
+.wa-page .wa-task:not(.ant-btn) { display: grid; grid-template-columns: 22px 1fr; width: 100%; gap: 3px 9px; padding: 6px 0 10px; }
+.wa-task strong { font-size: 14px; font-weight: 520; overflow-wrap: anywhere; }
+.wa-task small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.wa-priority { text-align: center; border-radius: 5px; font-size: 12px; line-height: 21px; align-self: start; }
+.wa-priority.is-high { background: #ffebe9; color: #b4221b; }
+.wa-priority.is-medium { background: #fff1ca; color: #905304; }
+.wa-priority.is-low { background: var(--primary-soft); color: var(--primary); }
+.wa-page .wa-hot { color: var(--danger-text, #c92818); }
+.wa-side p.wa-monitor-warning { margin-top: 5px; color: var(--warning-text, #b45309); }
+.wa-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.wa-actions button { flex: 1; padding-inline: 8px; font-size: 13px; }
+@container (max-width: 890px) {
+  .wa-scroll { overscroll-behavior-y: auto; }
+  .wa-page button.wa-jump:not(.ant-btn) { display: inline; }
+  .wa-body { display: flex; flex-direction: column; overflow-y: auto; }
+  .wa-chat { flex: none; height: max(410px, 100%); box-sizing: border-box; }
+  .wa-side { flex: none; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); overflow: visible; }
+  .wa-side > section { padding: 16px; }
+  .wa-side > section:nth-child(2) { grid-row: span 2; border: 0; }
+  .wa-head > span { display: none; }
+}
+@container (max-width: 615px) {
+  .wa-head h1 { font-size: 18px; }
+  .wa-head { gap: 8px; }
+  .wa-head > .ant-select { width: 135px; }
+  .wa-head > .ant-select + div { margin-left: auto; }
+  .wa-head .ant-btn { padding-inline: 9px; }
+  .wa-side { display: block; }
+  .wa-greeting h2 { font-size: 19px; }
+  .wa-quick { gap: 8px; }
+  .wa-page .wa-quick button:not(.ant-btn) { padding: 12px; grid-template-columns: 1fr; }
+  .wa-quick small, .wa-input-tools small { display: none; }
+  .wa-plan strong { margin-left: 0; }
+  .wa-intro { margin-top: 0; }
+  .wa-scroll { padding-block: 16px; }
+}
+@media (max-height: 745px) {
+  .wa-page { gap: 12px; }
+  .wa-intro { margin-top: 0; }
+  .wa-scroll { padding-block: 14px; }
+  .wa-greeting { margin-bottom: 12px; }
+  .wa-greeting h2 { font-size: 19px; }
+  .wa-page .wa-plan:not(.ant-btn) { padding: 10px 14px; }
+  .wa-page .wa-quick button:not(.ant-btn) { padding: 9px 12px; }
+  .wa-quick { margin: 8px 0; gap: 8px; }
+  .wa-input { padding-block: 6px; }
+  .wa-input-tools { margin-top: 0; }
+}

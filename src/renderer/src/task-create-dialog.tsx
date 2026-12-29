@@ -1,26 +1,31 @@
 import { useId, useState } from 'react'
 import { Form, Input, Modal, Select } from 'antd'
-import type { TaskProject, WorkspaceTask } from '../../shared/task-workspace'
+import type { TaskField, TaskProject, WorkspaceTask } from '../../shared/task-workspace'
 
 export type TaskCreateValues = Pick<WorkspaceTask, 'title' | 'description' | 'projectIds' | 'dependencyIds'>
 
 type Props = {
   projects: TaskProject[]
   initialProjectIds?: string[]
+  workProject?: TaskField
+  initialWorkId?: string
+  initialTitle?: string
+  initialDescription?: string
   requiredProjectId?: string
   predecessors?: WorkspaceTask[]
   dialogTitle?: string
   onClose: () => void
-  onCreate: (values: TaskCreateValues) => Promise<string | null>
+  onCreate: (values: TaskCreateValues, workId?: string) => Promise<string | null>
 }
 
 export function TaskCreateDialog({
-  projects, initialProjectIds = [], requiredProjectId, predecessors, dialogTitle = '新建任务', onClose, onCreate
+  projects, initialProjectIds = [], workProject, initialWorkId, initialTitle = '', initialDescription = '', requiredProjectId, predecessors, dialogTitle = '新建任务', onClose, onCreate
 }: Props) {
   const fieldId = useId()
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
+  const [title, setTitle] = useState(initialTitle)
+  const [description, setDescription] = useState(initialDescription)
   const [projectIds, setProjectIds] = useState(requiredProjectId ? [requiredProjectId] : initialProjectIds)
+  const [workId, setWorkId] = useState(initialWorkId)
   const [dependencyIds, setDependencyIds] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
 
@@ -31,7 +36,7 @@ export function TaskCreateDialog({
     const html = description.trim() ? `<p>${text.innerHTML.replace(/\r?\n/g, '<br>')}</p>` : ''
     setSaving(true)
     try {
-      if (await onCreate({ title: title.trim(), description: html, projectIds, dependencyIds })) onClose()
+      if (await onCreate({ title: title.trim(), description: html, projectIds, dependencyIds }, workId)) onClose()
     } finally {
       setSaving(false)
     }
@@ -47,6 +52,10 @@ export function TaskCreateDialog({
       <Form.Item label="任务标题" htmlFor={`${fieldId}-title`} required>
         <Input id={`${fieldId}-title`} autoFocus value={title} onChange={event => setTitle(event.target.value)} />
       </Form.Item>
+      {workProject && <Form.Item label={workProject.title} htmlFor={`${fieldId}-work`}>
+        <Select id={`${fieldId}-work`} allowClear showSearch optionFilterProp="label" placeholder="选择工作项目"
+          value={workId} onChange={setWorkId} options={workProject.options.map(item => ({ value: item.id, label: item.label }))} />
+      </Form.Item>}
       <Form.Item label="关联项目" htmlFor={`${fieldId}-projects`}>
         <Select
           id={`${fieldId}-projects`} mode="multiple" placeholder="搜索或选择项目" optionFilterProp="label"

@@ -34,6 +34,7 @@ import {
 } from './ai-chat-view'
 
 type AiChatPanelProps = {
+  initialTaskId?: string
   onBack: () => void
   onOpenAiSettings: () => void
   usesCustomTitleBar: boolean
@@ -82,11 +83,11 @@ function getProjectFallbackPath(tasks: CodexTaskRecord[], fallback?: string): st
   return fallback || tasks[0]?.cwd
 }
 
-export function AiChatPanel({ onBack, onOpenAiSettings, usesCustomTitleBar }: AiChatPanelProps): JSX.Element {
+export function AiChatPanel({ onBack, onOpenAiSettings, usesCustomTitleBar, initialTaskId }: AiChatPanelProps): JSX.Element {
   const { projects, selectedProjectId, setSelectedProjectId } = useForgeDeskStore()
   const [runtimeStatus, setRuntimeStatus] = useState<AiRuntimeStatus | null>(null)
   const [tasks, setTasks] = useState<CodexTaskRecord[]>([])
-  const [selectedTaskId, setSelectedTaskId] = useState('')
+  const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId ?? '')
   const [draft, setDraft] = useState('')
   const [imageAttachments, setImageAttachments] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
@@ -346,12 +347,12 @@ export function AiChatPanel({ onBack, onOpenAiSettings, usesCustomTitleBar }: Ai
     <Layout className={shellClassName}>
       <aside className="codex-workbench-sidebar">
         <div className="module-back-row codex-sidebar-back-row">
-          <ModuleBackButton label="返回总览" onClick={onBack} />
+          <ModuleBackButton label="返回 Codex" onClick={onBack} />
         </div>
         <div className="codex-sidebar-top">
           <div>
-            <Typography.Text className="codex-brand">{AI_CODING_ASSISTANT_NAME}</Typography.Text>
-            <Typography.Text className="codex-sidebar-subtitle">ForgeDesk 工作台</Typography.Text>
+            <Typography.Text className="codex-brand">Codex 编程对话</Typography.Text>
+            <Typography.Text className="codex-sidebar-subtitle">ForgeDesk 本机记录</Typography.Text>
           </div>
           <Tooltip title="新建对话">
             <Button type="text" icon={<MessageOutlined />} loading={creating} onClick={() => createTask()} />

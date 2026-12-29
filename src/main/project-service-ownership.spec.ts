@@ -94,6 +94,7 @@ describe('project-owned platform connections', () => {
       const connection = saveServiceConnection(db, { projectId: 'a', provider: 'railway', name: 'A', token: 'token' })
       const snapshot = { provider: 'railway' as const, name: 'api', externalProjectId: 'remote', externalServiceId: 'api', environments: [{ name: 'production' }], domains: [] }
       const service = upsertProviderServiceSnapshot(db, connection.id, snapshot)
+      assert.ok(service)
       upsertProviderServiceSnapshot(db, connection.id, snapshot)
       assert.equal(service.projectId, 'a')
       assert.equal(listProjectServices(db, 'a').length, 1)

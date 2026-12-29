@@ -12,6 +12,13 @@ export function TaskPersonBadge({ id, snapshot }: { id: string | null; snapshot:
   const person = snapshot.people.find(person => person.id === id)
   return person ? <span className="tw-person"><Avatar size={25} style={{ background: person.color }} src={person.avatar || undefined}>{person.name.slice(0, 1)}</Avatar><span>{person.name}</span></span> : <span className="tw-muted"><UserOutlined /> 未指定</span>
 }
+export function previewText(html: string) {
+  if (!html) return ''
+  const template = document.createElement('template')
+  template.innerHTML = html.replace(/<\/?(?:br|div|p|li)\b[^>]*>/gi, ' ')
+  return (template.content.textContent ?? '').replace(/\s+/g, ' ').trim()
+}
+
 export function taskDateLabel(value: string | null): string {
   if (!value) return '未设置'
   const date = dayjs(value), today = dayjs().startOf('day')
@@ -19,7 +26,14 @@ export function taskDateLabel(value: string | null): string {
   const label = diff === 0 ? '今天' : diff === 1 ? '明天' : diff === -1 ? '昨天' : date.format('M月D日')
   return value.length > 10 ? `${label} ${date.format('HH:mm')}` : label
 }
-export function TaskDateControl({ task, onChange, compact }: { task: WorkspaceTask; onChange: (patch: Partial<WorkspaceTask>) => void; compact?: 'startDate' | 'dueDate' }) {
+function checkpointLabel(value: string | null) {
+  if (!value || value.length > 10) return taskDateLabel(value)
+  const date = dayjs(value)
+  const diff = date.startOf('day').diff(dayjs().startOf('day'), 'day')
+  const day = diff === 0 ? '今天' : diff === 1 ? '明天' : '周' + '日一二三四五六'[date.day()]
+  return date.format('M月D日') + ' · ' + day
+}
+export function TaskDateControl({ task, onChange, compact }: { task: WorkspaceTask; onChange: (patch: Partial<WorkspaceTask>) => void; compact?: 'startDate' | 'dueDate' | 'checkpoint' }) {
   const [open, setOpen] = useState(false), [custom, setCustom] = useState(false)
   const [start, setStart] = useState(task.startDate), [due, setDue] = useState(task.dueDate), [timed, setTimed] = useState(Boolean(task.dueDate && task.dueDate.length > 10))
   const [reminder, setReminder] = useState(task.reminderMinutes), [rule, setRule] = useState<TaskRecurrence | null>(task.recurrence)
@@ -39,7 +53,7 @@ export function TaskDateControl({ task, onChange, compact }: { task: WorkspaceTa
     <Space><RetweetOutlined /><Select aria-label="重复规则" value={rule ? rule.interval === 1 ? rule.unit : 'custom' : 'none'} onChange={setRepeat} options={[['none', '不重复'], ['day', '每天重复'], ['week', '每周重复'], ['month', '每月重复'], ['year', '每年重复'], ['workday', '每个工作日重复'], ['custom', '自定义重复']].map(([value, label]) => ({ value, label }))} style={{ width: 190 }} /></Space>
     {rule ? <small>完成后生成下一条 · 每 {rule.interval} {({ day: '天', week: '周', month: '月', year: '年', workday: '工作日' })[rule.unit]}</small> : null}
     <Space style={{ justifyContent: 'space-between' }}><Button type="text" onClick={() => { onChange({ startDate: null, dueDate: null, recurrence: null, reminderMinutes: null }); setOpen(false) }}>全部清除</Button><Button type="primary" disabled={Boolean(rule && !due) || Boolean(start && due && start > due)} onClick={apply}>确定</Button></Space>
-  </div>}><button className="tw-plain tw-date-button" aria-label="设置起止日期"><CalendarOutlined /> {compact ? taskDateLabel(task[compact]) : task.startDate || task.dueDate ? `${taskDateLabel(task.startDate)} — ${taskDateLabel(task.dueDate)}` : '设置起止日期'}</button></Popover>
+  </div>}><button className="tw-plain tw-date-button" aria-label="设置起止日期"><CalendarOutlined /> {compact === 'checkpoint' ? checkpointLabel(task.dueDate) : compact ? taskDateLabel(task[compact]) : task.startDate && task.dueDate ? `${taskDateLabel(task.startDate)} — ${taskDateLabel(task.dueDate)}` : task.startDate ? `${taskDateLabel(task.startDate)} 开始` : task.dueDate ? `${taskDateLabel(task.dueDate)} 截止` : '设置起止日期'}</button></Popover>
     <Modal zIndex={1200} title="自定义重复" open={custom} onCancel={() => setCustom(false)} onOk={() => { setRule({ unit, interval, anchor: due || dayjs().format('YYYY-MM-DD'), timezone: task.timezone }); setCustom(false) }}><Space style={{ paddingBlock: 30 }}>重复频率：<InputNumber min={1} max={999} value={interval} onChange={value => setIntervalValue(value || 1)} /><Select value={unit} onChange={setUnit} options={[['day', '天'], ['week', '周'], ['month', '月'], ['year', '年'], ['workday', '工作日']].map(([value, label]) => ({ value, label }))} style={{ width: 100 }} /></Space></Modal>
   </>
 }

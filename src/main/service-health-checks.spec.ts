@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it } from 'node:test'
 import { ServiceHealthChecker } from './service-health-checks.js'
-import { listProjectServices, listServiceMonitorHistory, migrateServiceMonitoringTables, saveProjectService, saveServiceConnection } from './service-monitoring.js'
+import { listProjectServices, listServiceMonitorHistory, migrateServiceMonitoringTables, removeLocalServiceDomain, saveProjectService, saveServiceConnection, unbindProjectService } from './service-monitoring.js'
 
 function setup() {
   const db = new DatabaseSync(':memory:')
@@ -84,4 +84,29 @@ describe('scoped service health checks', () => {
       assert.equal(calls, 0)
     } finally { db.close() }
   })
+
+  for (const action of ['remove domain', 'unbind service']) {
+    it(`discards in-flight results after a local change: ${action}`, async () => {
+      const { db, service } = setup()
+      try {
+        const requests: string[] = []
+        const pending = new ServiceHealthChecker().check(db, {}, async url => {
+          requests.push(String(url))
+          return new Response('', { status: 200 })
+        })
+        const input = { projectId: 'a', serviceId: service.id }
+        assert.deepEqual(requests, ['https://preview.test/'])
+        if (action === 'remove domain') {
+          removeLocalServiceDomain(db, { ...input, domainId: service.domains.find(domain => domain.domain === 'preview.test')!.id })
+        } else {
+          unbindProjectService(db, input)
+        }
+        await pending
+        const expected = action === 'remove domain' ? ['https://preview.test/', 'https://production.test/'] : ['https://preview.test/']
+        assert.deepEqual(requests, expected)
+        const checks = db.prepare('SELECT domain_id FROM global_service_monitor_checks').all()
+        assert.deepEqual(checks.map(row => row.domain_id), action === 'remove domain' ? [service.domains.find(domain => domain.domain === 'production.test')!.id] : [])
+      } finally { db.close() }
+    })
+  }
 })

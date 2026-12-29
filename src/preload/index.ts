@@ -2,6 +2,7 @@ import type { CodexWorkspaceAction, CodexWorkspaceEvent, CodexWorkspaceHistory, 
 import type { RailwayOAuthLoginInput } from '../shared/railway-oauth'
 import type { SystemCleanupStartInput, SystemCleanupTrashInput, SystemCleanupBulkTrashInput } from '../shared/system-cleanup'
 import type { CockpitImportInput } from '../shared/cockpit-import'
+import type { RsaPrivateKeyExportInput, RsaPrivateKeyImportInput } from '../shared/rsa-private-key-transfer'
 import type { ServiceHealthCheckScope } from '../shared/service-health'
 import type { TerminalOpenRequest, TerminalWindowSelection } from '../shared/terminal-window'
 import { contextBridge, ipcRenderer } from 'electron'
@@ -221,6 +222,10 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   saveProjectService: (input: ProjectServiceInput) => ipcRenderer.invoke('project:service:save', input),
   saveServiceExternalProjectAlias: (input: ServiceExternalProjectAliasInput) => ipcRenderer.invoke('service:external-project:alias:save', input),
   bindProjectService: (input: { projectId: string; serviceId: string; repositoryId?: string }) => ipcRenderer.invoke('project:service:bind', input),
+  unbindProjectService: (input: { projectId: string; serviceId: string }) => ipcRenderer.invoke('project:service:unbind', input),
+  listUnboundProjectServices: (projectId: string) => ipcRenderer.invoke('project:services:unbound', projectId),
+  removeLocalServiceDomain: (input: { projectId: string; serviceId: string; domainId: string }) => ipcRenderer.invoke('project:service:domain:remove-local', input),
+  restoreLocalServiceDomain: (input: { projectId: string; serviceId: string; domainId: string }) => ipcRenderer.invoke('project:service:domain:restore-local', input),
   syncProjectServices: (connectionId?: string, projectId?: string) => ipcRenderer.invoke('project:services:sync', connectionId, projectId),
   checkProjectServices: (projectId?: string) => ipcRenderer.invoke('service:monitor:check', projectId),
   checkServiceHealth: (scope: ServiceHealthCheckScope) => ipcRenderer.invoke('service:monitor:check-scoped', scope),
@@ -293,6 +298,15 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   importGpgBundle: (input: { sourcePath: string }) => invokeGitIpc<GitSetupStatus>('gpg:import-bundle', input),
   copyGpgPublicKey: (fingerprint: string) => ipcRenderer.invoke('gpg:copy-public-key', fingerprint),
   configureGitGpgSigning: (fingerprint: string) => invokeGitIpc<GitSetupStatus>('gpg:configure-git-signing', fingerprint),
+  workAssistant: {
+    ask: (request: import('../shared/work-assistant').WorkAssistantRequest) => ipcRenderer.invoke('work-assistant:ask', request),
+    cancel: (id: string) => ipcRenderer.invoke('work-assistant:cancel', id)
+  },
+  aiServices: {
+    inspect: (draft?: import('../shared/ai-services').AiServicePreferences) => ipcRenderer.invoke('ai-services:inspect', draft),
+    checkLocal: (service: import('../shared/ai-services').LocalModelService) => ipcRenderer.invoke('ai-services:check-local', service),
+    save: (preferences: import('../shared/ai-services').AiServicePreferences) => ipcRenderer.invoke('ai-services:save', preferences)
+  },
   getAiSettings: () => ipcRenderer.invoke('settings:ai:get'),
   connectCodexApiServiceToAi: () => ipcRenderer.invoke('settings:ai:connect-codex-api'),
   syncCodexApiServiceToAi: () => ipcRenderer.invoke('settings:ai:sync-codex-api'),
@@ -485,6 +499,8 @@ contextBridge.exposeInMainWorld('forgeDesk', {
   listCodemagicApps: (input: CodemagicAppListInput) => ipcRenderer.invoke('codemagic:apps:list', input),
   createCodemagicArtifactPublicUrl: (input: CodemagicArtifactPublicUrlInput) => ipcRenderer.invoke('codemagic:artifact:public-url', input),
   listRsaPrivateKeys: () => ipcRenderer.invoke('tools:rsa-private-keys:list'),
+  importRsaPrivateKeys: (input: RsaPrivateKeyImportInput) => ipcRenderer.invoke('tools:rsa-private-keys:import', input),
+  exportRsaPrivateKeys: (input: RsaPrivateKeyExportInput) => ipcRenderer.invoke('tools:rsa-private-keys:export', input),
   createRsaPrivateKey: (input: RsaPrivateKeyCreateInput) => ipcRenderer.invoke('tools:rsa-private-keys:create', input),
   updateRsaPrivateKey: (input: RsaPrivateKeyUpdateInput) => ipcRenderer.invoke('tools:rsa-private-keys:update', input),
   deleteRsaPrivateKey: (id: string) => ipcRenderer.invoke('tools:rsa-private-keys:delete', id),

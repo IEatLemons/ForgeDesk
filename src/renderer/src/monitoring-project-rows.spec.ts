@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { MonitorOverview } from '../../shared/project-monitor.js'
-import { combinedDetails, projectRows } from './monitoring-project-rows.js'
+import { combinedDetails, projectRows, rowCountLabel, rowSites, selectionPath } from './monitoring-project-rows.js'
 
 const at = '2026-12-25T05:29:09.000Z'
 const now = Date.parse(at)
@@ -21,6 +21,28 @@ function target(id: string, hostId: string, cpu: number, memory: number): Monito
     }
   }
 }
+
+test('site shortcuts deduplicate addresses and stay scoped to each project or deployment', () => {
+  const app = target('app', 'a', 0, 0)
+  const worker = target('worker', 'b', 0, 0)
+  const admin = target('admin', 'a', 0, 0)
+  const targets = [app, worker, admin]
+  app.binding.groupName = worker.binding.groupName = 'Car > DU'
+  admin.binding.groupName = 'Car > 中控台'
+  app.binding.siteUrl = worker.binding.siteUrl = 'https://du.example.com/'
+  const [root] = projectRows(targets, projects, hosts, now)
+  const du = root.children!.find(row => row.name === 'DU')!
+  const other = root.children!.find(row => row.name === '中控台')!
+  assert.equal(rowSites(root, targets), null)
+  assert.equal(rowSites(du.children![0], targets), null)
+  assert.deepEqual(rowSites(du, targets)?.urls, [app.binding.siteUrl])
+  assert.deepEqual(rowSites(other, targets), { bindings: [admin.binding], urls: [] })
+  worker.binding.siteUrl = 'https://worker.example.com/'
+  assert.deepEqual(rowSites(du, targets)?.urls, [app.binding.siteUrl, worker.binding.siteUrl])
+  app.binding.groupName = worker.binding.groupName = null
+  const [group] = projectRows(targets, projects, hosts, now)
+  assert.deepEqual(rowSites(group.children![0], targets)?.urls, [app.binding.siteUrl])
+})
 
 test('sum deployments on the same server and preserve each binding for drill-down', () => {
   const app = target('应用', 'a', 0.239, 207)
@@ -97,4 +119,55 @@ test('named groups stay within a project and server, while independent deploymen
   edge.binding.groupName = ''
   app.binding.groupName = ''
   assert.equal(projectRows([app, edge], projects, hosts, now).length, 2)
+})
+
+test('parent and project rows total deployments once and expand directly to containers', () => {
+  const api = target('live', 'a', 1, 100)
+  const meta = target('meta', 'b', 2, 200)
+  const admin = target('stats', 'a', 3, 300)
+  api.binding.groupName = meta.binding.groupName = 'Car > DU'
+  admin.binding.groupName = 'Car > 中控台'
+  for (const item of [api, meta, admin]) {
+    item.latest!.containers = [
+      { id: 'a', service: 'api', cpu_avg_vcpu: 0.1, memory_bytes: 20 },
+      { id: 'b', service: 'worker', cpu_avg_vcpu: 0.2, memory_bytes: 30 }
+    ]
+  }
+  const [root] = projectRows([api, meta, admin], projects, hosts, now)
+  assert.equal(root.name, 'Car')
+  assert.equal(rowCountLabel(root), '2 个项目')
+  assert.equal(root.cpu, 6)
+  assert.equal(root.memory, 600)
+  assert.equal(root.disk?.bytes, 630)
+  assert.equal(root.bindingIds.length, 3)
+  const du = root.children!.find(row => row.name === 'DU')!
+  assert.equal(rowCountLabel(du), '4 个容器')
+  assert.equal(du.disk?.bytes, 320)
+  assert.equal(du.children![1].cpu, 0.2)
+  assert.equal(du.children![1].disk, null)
+  assert.equal(new Set(du.children!.map(row => row.key)).size, 4)
+  assert.deepEqual(selectionPath([root], du.children![3].key).map(row => row.name), ['Car', 'DU', 'worker'])
+  assert.equal(selectionPath([root], 'meta').at(-1)?.bindingId, 'meta')
+  assert.equal(root.children!.find(row => row.name === '中控台')!.children![0].name, 'api')
+})
+
+test('nested groups isolate servers and projects and expose missing services without inventing usage', () => {
+  const data = target('data', 'a', 0, 10)
+  const empty = target('empty', 'a', 1, 20)
+  const other = target('other', 'c', 2, 30)
+  const separate = target('separate', 'a', 3, 40)
+  separate.binding.projectId = 'another'
+  const inputs = [data, empty, other, separate]
+  for (const item of inputs) item.binding.groupName = 'Car > DX'
+  data.latest!.unavailable_services = ['redis']
+  empty.latest = null
+  const rows = projectRows(inputs, projects, hosts, now)
+  assert.equal(rows.length, 3)
+  assert.equal(rows[0].partial, true)
+  assert.equal(rows[0].disk?.partial, true)
+  assert.equal(rows[0].memory, 10)
+  const dx = rows[0].children![0]
+  assert.deepEqual(dx.children!.map(item => item.status), ['不可用', '待采样'])
+  assert.equal(rowCountLabel(dx), '0 个容器')
+  assert.equal(selectionPath(rows, 'empty').length, 3)
 })

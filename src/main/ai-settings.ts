@@ -1,7 +1,9 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import type { AiServicePreferences, LocalModelService } from '../shared/ai-services.js'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-export type AiProvider = 'openai-compatible' | 'openrouter' | 'codex-cli' | 'cursor-cli' | 'codex-local-api'
+export type AiProvider = 'openai-compatible' | 'openrouter' | 'codex-cli' | 'cursor-cli' | 'codex-local-api' | 'claude-cli' | 'local-model'
 
 type AiProviderDefaults = {
   baseUrl: string
@@ -15,6 +17,9 @@ export type AiSettings = {
   apiKey: string
   model: string
   temperature: number
+  services?: Omit<AiServicePreferences, 'enabled'>
+  // Set only by the main process after discovery, never by stored settings.
+  localModel?: LocalModelService
 }
 
 export type RedactedAiSettings = AiSettings & {
@@ -34,6 +39,8 @@ const providerDefaults: Record<AiProvider, AiProviderDefaults> = {
     baseUrl: '',
     model: ''
   },
+  'claude-cli': { baseUrl: '', model: '' },
+  'local-model': { baseUrl: '', model: '' },
   'cursor-cli': {
     baseUrl: '',
     model: ''
@@ -57,9 +64,10 @@ function getAiSettingsPath(userDataPath: string): string {
   return join(userDataPath, 'ai-settings.json')
 }
 
-export function normalizeAiSettings(input: Partial<AiSettings>): AiSettings {
+export function normalizeAiSettings(raw: Partial<AiSettings>): AiSettings {
+  const { localModel: _local, ...input } = raw
   const provider: AiProvider =
-    input.provider === 'openrouter' || input.provider === 'codex-cli' || input.provider === 'cursor-cli' || input.provider === 'codex-local-api'
+    input.provider === 'openrouter' || input.provider === 'claude-cli' || input.provider === 'codex-cli' || input.provider === 'cursor-cli' || input.provider === 'codex-local-api'
       ? input.provider
       : 'openai-compatible'
   const defaults = providerDefaults[provider]
@@ -93,11 +101,12 @@ export function buildAiRequestHeaders(settings: AiSettings): Record<string, stri
   return headers
 }
 
-export async function readAiSettingsFile(userDataPath: string): Promise<AiSettings> {
+export async function readAiSettingsFile(userDataPath: string, strict = false): Promise<AiSettings> {
   try {
     const content = await readFile(getAiSettingsPath(userDataPath), 'utf8')
     return normalizeAiSettings(JSON.parse(content) as Partial<AiSettings>)
-  } catch {
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('无法读取 AI 配置，请先检查本机配置文件。')
     return defaultAiSettings
   }
 }
@@ -106,7 +115,14 @@ export async function writeAiSettingsFile(userDataPath: string, input: Partial<A
   const settings = normalizeAiSettings(input)
 
   await mkdir(userDataPath, { recursive: true })
-  await writeFile(getAiSettingsPath(userDataPath), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 })
+  const file = getAiSettingsPath(userDataPath)
+  const temp = file + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temp, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 })
+    await rename(temp, file)
+  } finally {
+    await rm(temp, { force: true })
+  }
 
   return settings
 }
@@ -116,9 +132,10 @@ export function getRedactedAiSettings(settings: AiSettings): RedactedAiSettings 
 }
 
 export function isLocalAiProvider(provider: AiProvider): boolean {
-  return provider === 'codex-cli' || provider === 'cursor-cli'
+  return provider === 'codex-cli' || provider === 'cursor-cli' || provider === 'claude-cli'
 }
 
 export function isAiSettingsConfigured(settings: AiSettings): boolean {
+  if (settings.provider === 'local-model') return Boolean(settings.enabled && settings.localModel?.enabled && settings.localModel.model)
   return Boolean(settings.enabled && (isLocalAiProvider(settings.provider) || (settings.apiKey && settings.baseUrl && settings.model)))
 }

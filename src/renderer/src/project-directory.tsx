@@ -24,6 +24,18 @@ type Props = {
   onAction: (action: DirectoryAction, ids: string[]) => void
 }
 
+function useDirectoryPreference<T extends string>(key: string, fallback: T, alternative: T) {
+  const [value, setValue] = useState<T>(() => {
+    try { return localStorage.getItem(key) === alternative ? alternative : fallback }
+    catch { return fallback }
+  })
+  function change(next: T) {
+    setValue(next)
+    try { localStorage.setItem(key, next) } catch { /* Keep the choice for this session. */ }
+  }
+  return [value, change] as const
+}
+
 const DirectoryGitStatus = memo(function DirectoryGitStatus({ row, queue, simple }: { row: ProjectDirectoryRow; queue: Queue; simple: boolean }) {
   const readChecks = useMemo(() => {
     let previous: (RepositoryCheck | undefined)[] = []
@@ -60,8 +72,8 @@ export const ProjectDirectory = memo(function ProjectDirectory(props: Props): JS
   const projects = useForgeDeskStore(state => state.projects)
   const repositories = useForgeDeskStore(state => state.repositories)
   const selectedProjectId = useForgeDeskStore(state => state.selectedProjectId)
-  const [view, setView] = useState<'cards' | 'list'>(() => { try { return localStorage.getItem('forgedesk:project-directory-view:v1') === 'list' ? 'list' : 'cards' } catch { return 'cards' } })
-  const changeView = (value: 'cards' | 'list') => { setView(value); try { localStorage.setItem('forgedesk:project-directory-view:v1', value) } catch { /* best effort */ } }
+  const [view, changeView] = useDirectoryPreference('forgedesk:project-directory-view:v1', 'cards', 'list')
+  const [cardDetail, changeCardDetail] = useDirectoryPreference('forgedesk:project-card-detail:v1', 'full', 'compact')
   const [portfolioFilter, setPortfolioFilter] = useState<PortfolioFilter>('all')
   const [portfolioSort, setPortfolioSort] = useState<'attention' | 'group'>('attention')
   const [groups, setGroups] = useState<ProjectGroup[]>([])
@@ -244,7 +256,7 @@ export const ProjectDirectory = memo(function ProjectDirectory(props: Props): JS
     ref={root}
     title={props.archived ? '已归档项目' : '项目'}
     actions={<Space wrap>
-      <Segmented aria-label="项目展示方式" value={view} onChange={value => changeView(value as 'cards' | 'list')} options={[{ value: 'cards', label: '卡片' }, { value: 'list', label: '列表' }]} />
+      <Segmented aria-label="项目展示方式" value={view} onChange={changeView} options={[{ value: 'cards', label: '卡片' }, { value: 'list', label: '列表' }]} />
       <Button icon={<ReloadOutlined />} loading={directorySummaries.loading} onClick={directorySummaries.refresh}>刷新摘要</Button>
       {!simple ? <Button icon={<FileTextOutlined />} onClick={props.onLogs}>任务日志</Button> : null}
       <Button onClick={props.onArchiveList}>{props.archived ? '当前项目' : '归档项目'}</Button>
@@ -258,6 +270,11 @@ export const ProjectDirectory = memo(function ProjectDirectory(props: Props): JS
     summary={<div className="portfolio-overview" aria-label="项目跟进筛选">{([['all', '全部项目', '当前筛选范围'], ['attention', '需要处理', '紧急、逾期、阻塞或运行异常'], ['review', '待收尾', '子任务已完成的父任务'], ['incomplete', '信息待完善', '未启用、读取失败或数据过期']] as const).map(([key, label, hint]) => <button key={key} className={`portfolio-stat stat-${key}${portfolioFilter === key ? ' is-selected' : ''}`} aria-pressed={portfolioFilter === key} onClick={() => setPortfolioFilter(key)}><span>{label}<strong>{key === 'all' ? filteredRows.length : filteredRows.filter(row => assessments.get(row.id)![key]).length}</strong></span><small>{hint}</small></button>)}</div>}
     toolbar={<div className="portfolio-view-bar">
       <Typography.Text type="secondary">{displayRows.length} 个项目 · 各类别按项目计数，可交叉</Typography.Text>
+      {view === 'cards' && <div className="portfolio-card-detail">
+        卡片内容
+        <Segmented aria-label="卡片内容" value={cardDetail} onChange={changeCardDetail}
+          options={[{ value: 'full', label: '完全' }, { value: 'compact', label: '简化' }]} />
+      </div>}
       <Select aria-label="项目排序" value={portfolioSort} onChange={setPortfolioSort} options={[{ value: 'attention', label: '需要关注的优先' }, { value: 'group', label: '按原分组顺序' }]} />
       <Tooltip title="任务及运行摘要每 60 秒重读本地缓存；不会触发云端同步或域名检查。开发信息来自最近一次仓库扫描。"><span className="portfolio-cache-note">本地摘要 · 每 60 秒更新</span></Tooltip>
     </div>}
@@ -273,6 +290,12 @@ export const ProjectDirectory = memo(function ProjectDirectory(props: Props): JS
         </Space>
       </div>
       {table}
-    </div> : displayRows.length ? <div className="project-directory-grid">{displayRows.map(row => <ProjectDirectoryCard row={row} assessment={assessments.get(row.id)!} key={row.id} project={row.project} summary={directorySummaries.summaries.get(row.id)} readError={directorySummaries.error} groups={groupOptions} favoriteBusy={favoriteBusy === row.id} onOpen={props.onOpen} onNavigate={props.onNavigate} onFavorite={toggleFavorite} onGroup={changeGroup} onArchive={archive} onWindow={id => action('window', [id])} onDelete={id => action('delete', [id])} />)}</div> : emptyState}
+    </div> : displayRows.length ? <div className="project-directory-grid">{displayRows.map(row => <ProjectDirectoryCard
+      key={row.id} row={row} compact={cardDetail === 'compact'}
+      assessment={assessments.get(row.id)!} summary={directorySummaries.summaries.get(row.id)} readError={directorySummaries.error}
+      groups={groupOptions} favoriteBusy={favoriteBusy === row.id} onOpen={props.onOpen} onNavigate={props.onNavigate}
+      onFavorite={toggleFavorite} onGroup={changeGroup} onArchive={archive}
+      onWindow={id => action('window', [id])} onDelete={id => action('delete', [id])}
+    />)}</div> : emptyState}
   </ProjectDirectoryLayout>
 })

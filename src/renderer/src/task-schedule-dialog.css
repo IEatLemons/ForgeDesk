@@ -1,0 +1,36 @@
+.tw-schedule {
+  display: grid;
+  gap: 14px;
+  max-height: 65dvh;
+  overflow: auto;
+  padding: 6px 3px;
+  color: var(--app-text);
+}
+.tw-schedule-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+}
+.tw-schedule-settings label { display: flex; align-items: center; gap: 8px; }
+.tw-schedule-settings .ant-select { min-width: 88px; }
+.tw-schedule p, .tw-schedule h4 { margin: 0; }
+.tw-schedule p, .tw-schedule small, .tw-schedule details { color: var(--app-muted); font-size: 13px; }
+.tw-schedule h4, .tw-schedule summary { font-size: 13px; font-weight: 600; color: var(--app-text); }
+.tw-schedule summary { cursor: pointer; padding-block: 4px; }
+.tw-schedule-row {
+  display: grid;
+  grid-template-columns: minmax(138px, 34%) 1fr;
+  gap: 6px 16px;
+  align-items: baseline;
+  padding-block: 9px;
+  overflow-wrap: anywhere;
+}
+.tw-schedule-row + .tw-schedule-row { border-top: 1px solid var(--app-border-soft); }
+.tw-schedule-row > :first-child { color: var(--app-muted); font-size: 13px; }
+.tw-schedule-row > time:first-child { font-weight: 500; color: var(--primary); }
+.tw-schedule-end { white-space: nowrap; }
+.tw-schedule-row small { display: block; margin-top: 2px; }
+@media (max-width: 510px) {
+  .tw-schedule-row { grid-template-columns: 1fr; gap: 2px; }
+}

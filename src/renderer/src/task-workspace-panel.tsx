@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Select, Space, Spin, Table, Tabs, Tag } from 'antd'
-import { AppstoreOutlined, BarChartOutlined, CheckSquareOutlined, ClockCircleOutlined, DownOutlined, EyeInvisibleOutlined, EyeOutlined, FilterOutlined, MoreOutlined, PlusOutlined, SearchOutlined, SettingOutlined, SortAscendingOutlined, TableOutlined } from '@ant-design/icons'
-import type { TaskField, TaskGroup, TaskList, TaskValue, TaskView, TaskViewKind, TaskWorkspaceSnapshot, WorkspaceTask } from '../../shared/task-workspace'
-import { defaultTaskGroupTitle, matchesTaskFilters, scopeTaskItems, sortWorkspaceTasks, taskBuiltinFields, taskFieldValue, taskOverdue } from '../../shared/task-workspace'
-import { useTaskWorkspace, sendTaskCommand, saveTaskViewPreferences } from './use-task-workspace'
+import { Alert, Button, Checkbox, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Space, Spin, Table, Tabs } from 'antd'
+import { AppstoreOutlined, BarChartOutlined, CalendarOutlined, CheckSquareOutlined, ClockCircleOutlined, DownOutlined, EyeInvisibleOutlined, EyeOutlined, FilterOutlined, MoreOutlined, PlusOutlined, SearchOutlined, SettingOutlined, SortAscendingOutlined, TableOutlined } from '@ant-design/icons'
+import type { TaskField, TaskGroup, TaskList, TaskView, TaskViewKind, TaskWorkspaceSnapshot, WorkspaceTask } from '../../shared/task-workspace'
+import { defaultTaskGroupTitle, matchesTaskFilters, scopeTaskItems, sortWorkspaceTasks, taskBuiltinFields, taskFieldValue } from '../../shared/task-workspace'
+import { useTaskWorkspace, saveTaskViewPreferences } from './use-task-workspace'
 import { TaskWorkspaceNavigation, taskScopeLabels } from './task-workspace-navigation'
 import { TaskWorkspaceDetail, TaskWorkspaceHistory, toggleWorkspaceTask } from './task-workspace-detail'
 import { TaskFieldModal, TaskPeopleManager } from './task-workspace-fields'
@@ -11,9 +11,13 @@ import { TaskDateControl, TaskFilterEditor, TaskFieldEditor, TaskPersonBadge, Ta
 import { TaskWorkspaceGantt, type TaskSection } from './task-workspace-gantt'
 import { TaskWorkspaceDashboard } from './task-workspace-dashboard'
 import { TaskCreateDialog, type TaskCreateValues } from './task-create-dialog'
+import { TaskScheduleDialog } from './task-schedule-dialog'
+import { TaskProjectBoard } from './task-project-board'
+import { linkedProjectSections, matchesTaskPeriod, matchesTaskProject, projectChoices, projectDefaults, workProjectField, type TaskPeriod } from './task-project-view'
 import './task-workspace.css'
+import './task-project-board.css'
 
-function defaultView(scope: string): Omit<TaskView, 'id' | 'rowVersion' | 'createdAt' | 'updatedAt'> { return { scope, mode: 'list', groupBy: 'custom', filters: [], sorts: [], visibleFields: ['priority', 'ownerId', 'startDate', 'dueDate', 'projectIds'], collapsed: [], completion: scope === 'done' ? 'done' : 'all' } }
+function defaultView(scope: string): Omit<TaskView, 'id' | 'rowVersion' | 'createdAt' | 'updatedAt'> { return { scope, mode: 'list', groupBy: 'custom', filters: [], sorts: [], visibleFields: ['priority', 'ownerId', 'startDate', 'dueDate', 'projectIds'], collapsed: [], completion: scope === 'done' ? 'done' : 'active' } }
 function makeSections(tasks: WorkspaceTask[], snapshot: TaskWorkspaceSnapshot, scope: string, groupBy: string): TaskSection[] {
   const list = snapshot.lists.find(list => list.id === scope), groupScope = list ? scope : 'personal'
   const definitions = groupBy === 'custom' ? snapshot.groups.filter(group => group.scope === groupScope).sort((a, b) => a.order - b.order).map(group => ({ id: group.id, title: group.title, tasks: [] as WorkspaceTask[] })) : []
@@ -41,27 +45,45 @@ export function TaskWorkspacePanel({ scope: controlledScope, onScopeChange, enti
   const [draftView, setDraftView] = useState<Partial<TaskView>>({}), [creating, setCreating] = useState<string | null>(null), [newTitle, setNewTitle] = useState(''), [creatingBusy, setCreatingBusy] = useState(false)
   const [createDialogGroup, setCreateDialogGroup] = useState<string | null>(null)
   const preferenceRevision = useRef(0)
-  const [selection, setSelection] = useState<string[]>([]), [drag, setDrag] = useState<string | null>(null), [fieldModal, setFieldModal] = useState<{ field?: TaskField } | null>(null), [fieldDrag, setFieldDrag] = useState<string | null>(null)
+  const [projectFilter, setProjectFilter] = useState<string>()
+  const [period, setPeriod] = useState<TaskPeriod>('any')
+  const [scheduling, setScheduling] = useState(false)
+  const [checkedIds, setSelection] = useState<string[]>([]), [drag, setDrag] = useState<string | null>(null), [fieldModal, setFieldModal] = useState<{ field?: TaskField } | null>(null), [fieldDrag, setFieldDrag] = useState<string | null>(null)
   const [fieldConfigOpen, setFieldConfigOpen] = useState(false)
   const [groupEdit, setGroupEdit] = useState<'new' | { group: TaskGroup } | { list: TaskList } | null>(null)
   const [groupTitle, setGroupTitle] = useState('')
   const [savingGroup, setSavingGroup] = useState(false)
   const list = snapshot?.lists.find(item => item.id === scope)
+  const work = workProjectField(snapshot?.fields.filter(field => !list || list.fieldIds.includes(field.id)) ?? [])
+  const choices = useMemo(() => projectChoices(snapshot?.projects ?? [], work), [snapshot?.projects, work])
+  const choice = choices.find(item => item.value === projectFilter)
   const storedView = snapshot?.views.find(item => item.scope === scope)
   const view = { ...defaultView(scope), ...storedView, ...draftView }
   const select = (id: string | undefined) => { setLocalSelected(id); onSelectTask?.(id) }
   const changeScope = (scope: string) => { setLocalScope(scope); onScopeChange?.(scope); select(undefined) }
-  useEffect(() => { preferenceRevision.current++; setDraftView({}); setCreating(null); setNewTitle(''); setCreateDialogGroup(null); setSelection([]); setQuery(''); setGroupEdit(null) }, [scope])
+  useEffect(() => { preferenceRevision.current++; setDraftView({}); setCreating(null); setNewTitle(''); setCreateDialogGroup(null); setSelection([]); setQuery(''); setGroupEdit(null); setPeriod('any'); setProjectFilter(undefined); setScheduling(false) }, [scope])
   useEffect(() => { if (snapshot && !taskScopeLabels[scope] && !snapshot.lists.some(list => list.id === scope)) changeScope('lists'); if (snapshot && selectedId && !snapshot.tasks.some(task => task.id === selectedId)) select(undefined) }, [snapshot, scope, selectedId])
   useEffect(() => { const node = document.querySelector('.workspace-content'); node?.scrollTo({ top: 0 }) }, [scope, view.mode])
+  useEffect(() => { setSelection([]); setDrag(null); setCreating(null) }, [projectFilter, period, query, view.mode, view.groupBy, view.completion])
   const tasks = useMemo(() => {
     if (!snapshot) return []
-    let items = scopeTaskItems(snapshot, scope).filter(task => matchesTaskFilters(task, view.filters) && (view.completion === 'all' || task.done === (view.completion === 'done')) && `${task.title} ${task.description.replace(/<[^>]+>/g, '')}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
+    const now = new Date()
+    let items = scopeTaskItems(snapshot, scope).filter(task =>
+      matchesTaskProject(task, choice, work) && matchesTaskPeriod(task, period, now) &&
+      matchesTaskFilters(task, view.filters) && (view.completion === 'all' || task.done === (view.completion === 'done')) && `${task.title} ${task.description.replace(/<[^>]+>/g, '')}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
     items = [...items].sort((a, b) => (a.links.find(link => link.listId === scope)?.order ?? a.order ?? snapshot.tasks.indexOf(a)) - (b.links.find(link => link.listId === scope)?.order ?? b.order ?? snapshot.tasks.indexOf(b)))
     return sortWorkspaceTasks(items, view.sorts, snapshot)
-  }, [snapshot, scope, query, view.completion, view.filters, view.sorts])
-  const sections = useMemo(() => snapshot ? makeSections(tasks, snapshot, scope, view.groupBy) : [], [tasks, snapshot, scope, view.groupBy])
-  async function saveView(patch: Partial<TaskView>) { const revision = ++preferenceRevision.current; setDraftView(old => ({ ...old, ...patch })); await saveTaskViewPreferences(scope, patch); if (revision === preferenceRevision.current) setDraftView({}) }
+  }, [snapshot, scope, query, view.completion, view.filters, view.sorts, choice, period, work])
+  const sections = useMemo(() => {
+    if (!snapshot) return []
+    if (view.groupBy === 'projectIds') return linkedProjectSections(tasks, snapshot.projects, choice?.projectId)
+    return makeSections(tasks, snapshot, scope, view.groupBy)
+  }, [tasks, snapshot, scope, view.groupBy, choice])
+  const selectedTasks = tasks.filter(task => checkedIds.includes(task.id))
+  const selection = selectedTasks.map(task => task.id)
+  const scheduleTargets = selection.length ? selectedTasks : tasks
+  const defaults = projectDefaults(view.groupBy, createDialogGroup ?? '', choice, work)
+  async function saveView(patch: Partial<TaskView>) { const revision = ++preferenceRevision.current; setDraftView(old => ({ ...old, ...patch })); await saveTaskViewPreferences(scope, { ...(!storedView ? { completion: view.completion } : {}), ...patch }); if (revision === preferenceRevision.current) setDraftView({}) }
   function newGroup() {
     setGroupEdit('new')
     setGroupTitle('')
@@ -88,18 +110,22 @@ export function TaskWorkspacePanel({ scope: controlledScope, onScopeChange, enti
   }
   function groupPatch(task: WorkspaceTask | null, groupId: string): Partial<WorkspaceTask> {
     if (view.groupBy === 'custom') return list ? { links: [...(task?.links.filter(link => link.listId !== list.id) ?? []), { listId: list.id, groupId: groupId || null, order: snapshot?.tasks.length ?? 0 }] } : { personalGroupId: groupId || null }
+    if (view.groupBy === 'projectIds') return {}
     if (view.groupBy === 'done') return { done: groupId === 'true' }
-    if (view.groupBy === 'priority') return { priority: groupId as WorkspaceTask['priority'] }
+    if (view.groupBy === 'priority') return { priority: (groupId || 'medium') as WorkspaceTask['priority'] }
     if (view.groupBy === 'ownerId') return { ownerId: groupId || null }
     const field = snapshot?.fields.find(field => field.id === view.groupBy)
     if (field) return { values: { ...(task?.values ?? {}), [field.id]: field.type === 'multi' || field.type === 'person' ? groupId ? groupId.split(',') : [] : field.type === 'number' ? Number(groupId) : groupId || null } }
     return { [view.groupBy]: groupId || null }
   }
-  function saveNewTask(groupId: string, values: Partial<TaskCreateValues> & Pick<TaskCreateValues, 'title'>) {
+  function saveNewTask(groupId: string, values: Partial<TaskCreateValues> & Pick<TaskCreateValues, 'title'> & { milestone?: boolean }, form?: { workId?: string }) {
+    const initial = projectDefaults(view.groupBy, groupId, choice, work)
+    const patch = groupPatch(null, groupId)
+    const workId = form ? form.workId : initial.workId
+    if (work && (workId || work.id === view.groupBy)) patch.values = { ...patch.values, [work.id]: workId ?? null }
     return send({ type: 'save-task', input: {
       ...(list ? { links: [{ listId: list.id, groupId: null, order: snapshot?.tasks.length ?? 0 }] } : {}),
-      ...groupPatch(null, groupId),
-      ...values
+      ...patch, projectIds: initial.projectIds, ...values
     } })
   }
   async function createTask(groupId: string) {
@@ -116,7 +142,7 @@ export function TaskWorkspacePanel({ scope: controlledScope, onScopeChange, enti
   }
   async function drop(groupId: string, before?: WorkspaceTask) {
     const task = snapshot?.tasks.find(task => task.id === drag)
-    if (!task || !snapshot) return
+    if (!task || !snapshot || view.groupBy === 'projectIds' || task.id === before?.id) return
     const patch = groupPatch(task, groupId)
     if (list) {
       patch.links ??= task.links
@@ -193,17 +219,47 @@ export function TaskWorkspacePanel({ scope: controlledScope, onScopeChange, enti
     {scope === 'activity' ? <TaskWorkspaceHistory snapshot={snapshot} revision={snapshot.tasks.map(task => task.updatedAt).join(',') + snapshot.lists.map(list => list.updatedAt).join(',')} /> : <><Tabs className="tw-view-tabs" activeKey={view.mode} onChange={mode => void saveView({ mode: mode as TaskViewKind })} items={[{ key: 'list', label: <><TableOutlined /> 列表</> }, { key: 'board', label: <><AppstoreOutlined /> 看板</> }, { key: 'gantt', label: <><BarChartOutlined /> 甘特图</> }, { key: 'dashboard', label: <><ClockCircleOutlined /> 仪表盘</> }, { key: 'activity', label: <><ClockCircleOutlined /> 动态</> }]} />
     {view.mode === 'dashboard' ? <TaskWorkspaceDashboard snapshot={snapshot} scope={scope} onSelect={select} onScope={changeScope} /> : view.mode === 'activity' ? <TaskWorkspaceHistory snapshot={snapshot} listId={list?.id} revision={snapshot.tasks.map(task => task.updatedAt).join(',') + list?.updatedAt} /> : <>
       {list?.archived ? <Alert message="此清单已归档，可从清单菜单恢复。任务仍可查看和编辑。" type="info" /> : null}
-      <div className="tw-toolbar"><Button icon={<PlusOutlined />} onClick={() => setCreateDialogGroup(sections[0]?.id ?? '')}>新建任务</Button><Dropdown trigger={['click']} menu={{ items: [{ key: 'group', label: '新建任务分组' }, { key: 'milestone', label: '新建里程碑任务' }], onClick: ({ key }) => key === 'group' ? newGroup() : void send({ type: 'save-task', input: { title: '新里程碑', milestone: true, ...(list ? { links: [{ listId: list.id, groupId: null, order: snapshot.tasks.length }] } : {}) } }).then(id => { if (id) select(id) }) }}><Button aria-label="新建任务更多选项" icon={<DownOutlined />} /></Dropdown><Select variant="borderless" aria-label="完成状态" value={view.completion} options={[{ value: 'all', label: '☷ 全部任务' }, { value: 'active', label: '○ 未完成任务' }, { value: 'done', label: '✓ 已完成任务' }]} onChange={completion => void saveView({ completion })} /><Popover trigger="click" placement="bottomLeft" content={<TaskFilterEditor deferred filters={view.filters} snapshot={snapshot} onChange={filters => void saveView({ filters })} />}><Button type="text" icon={<FilterOutlined />}>筛选{view.filters.length ? ` (${view.filters.length})` : ''}</Button></Popover>
+      <div className="tw-toolbar"><Button icon={<PlusOutlined />} onClick={() => setCreateDialogGroup(view.groupBy === 'projectIds' || view.groupBy === work?.id ? '' : sections[0]?.id ?? '')}>新建任务</Button><Dropdown trigger={['click']} menu={{ items: [{ key: 'group', label: '新建任务分组' }, { key: 'milestone', label: '新建里程碑任务' }], onClick: ({ key }) => key === 'group' ? newGroup() : void saveNewTask('', { title: '新里程碑', milestone: true }).then(id => { if (id) select(id) }) }}><Button aria-label="新建任务更多选项" icon={<DownOutlined />} /></Dropdown><Select variant="borderless" aria-label="完成状态" value={view.completion} options={[{ value: 'all', label: '☷ 全部任务' }, { value: 'active', label: '○ 未完成任务' }, { value: 'done', label: '✓ 已完成任务' }]} onChange={completion => { if (period === 'overdue' && completion === 'done') setPeriod('any'); void saveView({ completion }) }} /><Popover trigger="click" placement="bottomLeft" content={<TaskFilterEditor deferred filters={view.filters} snapshot={snapshot} onChange={filters => void saveView({ filters })} />}><Button type="text" icon={<FilterOutlined />}>筛选{view.filters.length ? ` (${view.filters.length})` : ''}</Button></Popover>
       <Popover trigger="click" content={<div className="tw-sort-config">{view.sorts.map((sort, index) => <Space key={index}><Select value={sort.field} options={fieldOptions} style={{ width: 150 }} onChange={field => void saveView({ sorts: view.sorts.map((item, n) => n === index ? { ...item, field } : item) })} /><Select value={sort.direction} options={[{ value: 'asc', label: '升序' }, { value: 'desc', label: '降序' }]} onChange={direction => void saveView({ sorts: view.sorts.map((item, n) => n === index ? { ...item, direction } : item) })} /><Button onClick={() => void saveView({ sorts: view.sorts.filter((_, n) => n !== index) })}>×</Button></Space>)}<Button onClick={() => void saveView({ sorts: [...view.sorts, { field: 'createdAt', direction: 'desc' }] })}>＋ 添加排序</Button><Button onClick={() => void saveView({ sorts: [] })}>拖拽自定义</Button></div>}><Button type="text" icon={<SortAscendingOutlined />}>排序：{view.sorts.length ? `${view.sorts.length} 个条件` : '拖拽自定义'}</Button></Popover>
-      <Select className="tw-group-select" variant="borderless" aria-label="分组方式" value={view.groupBy} options={[{ value: 'custom', label: '分组：自定义分组' }, { value: 'done', label: '分组：完成状态' }, { value: 'priority', label: '分组：优先级' }, { value: 'ownerId', label: '分组：负责人' }, ...snapshot.fields.filter(field => !list || list.fieldIds.includes(field.id)).map(field => ({ value: field.id, label: `分组：${field.title}` }))]} onChange={groupBy => void saveView({ groupBy, collapsed: [] })} />
+      <Select className="tw-group-select" variant="borderless" aria-label="分组方式" value={view.groupBy} options={[{ value: 'custom', label: '分组：自定义分组' }, { value: 'projectIds', label: '分组：关联项目' }, { value: 'done', label: '分组：完成状态' }, { value: 'priority', label: '分组：优先级' }, { value: 'ownerId', label: '分组：负责人' }, ...snapshot.fields.filter(field => !list || list.fieldIds.includes(field.id)).map(field => ({ value: field.id, label: `分组：${field.title}` }))]} onChange={groupBy => void saveView({ groupBy, collapsed: [] })} />
       <Popover trigger="click" open={fieldConfigOpen} onOpenChange={setFieldConfigOpen} placement="bottomRight" content={<div className="tw-field-config"><h4>字段配置</h4><Button type="text" icon={<PlusOutlined />} onClick={() => { setFieldConfigOpen(false); setFieldModal({}) }}>添加自定义字段</Button>{fieldOptions.map(field => <div key={field.value} draggable onDragStart={() => setFieldDrag(field.value)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); const order = visible.filter(id => id !== fieldDrag); if (!fieldDrag) return; const index = order.indexOf(field.value); order.splice(index < 0 ? order.length : index, 0, fieldDrag); void saveView({ visibleFields: order }) }}><span>⠿</span><span>{field.label}</span>{snapshot.fields.some(item => item.id === field.value) ? <Button type="text" size="small" aria-label={`编辑字段${field.label}`} icon={<SettingOutlined />} onClick={() => { setFieldConfigOpen(false); setFieldModal({ field: snapshot.fields.find(item => item.id === field.value) }) }} /> : null}<Button type="text" size="small" aria-label={`${visible.includes(field.value) ? '隐藏' : '显示'}${field.label}`} icon={visible.includes(field.value) ? <EyeOutlined /> : <EyeInvisibleOutlined />} onClick={() => void saveView({ visibleFields: visible.includes(field.value) ? visible.filter(id => id !== field.value) : [...visible, field.value] })} /></div>)}</div>}><Button type="text" icon={<SettingOutlined />}>字段配置</Button></Popover></div>
+      <div className="tw-project-tools">
+        <Select className="tw-project-choice" aria-label="按项目查看" virtual={choices.length > 100} showSearch allowClear optionFilterProp="label"
+          placeholder="全部项目" value={choice?.value} onChange={value => setProjectFilter(value || undefined)}
+          options={[
+            { value: '', label: '全部项目' },
+            ...(work ? [{ label: work.title, options: choices.filter(item => item.workId) }] : []),
+            { label: '关联项目', options: choices.filter(item => item.projectId) },
+            { value: 'none', label: '未归入项目' }
+          ]} />
+        <Segmented<TaskPeriod> value={period} onChange={setPeriod} options={[
+          { value: 'any', label: '全部时间' }, { value: 'today', label: '今天' }, { value: 'week', label: '未来 7 天' },
+          ...(view.completion !== 'done' ? [{ value: 'overdue' as const, label: '已逾期' }] : []),
+          { value: 'unscheduled', label: '未排期' }
+        ]} />
+        {view.completion !== 'done' && <Button className="tw-schedule-trigger" icon={<CalendarOutlined />}
+          disabled={!scheduleTargets.some(task => !task.done)} onClick={() => setScheduling(true)}>
+          智能排期{selection.length ? '（' + selection.length + '）' : ''}
+        </Button>}
+      </div>
+      {scheduling && <TaskScheduleDialog snapshot={snapshot} tasks={scheduleTargets} onClose={() => setScheduling(false)}
+        onApply={async changes => {
+          const id = await send({ type: 'batch', tasks: changes.map(({ task, startDate, dueDate }) => ({
+            id: task.id, expectedVersion: task.rowVersion, patch: { startDate, dueDate }
+          })) })
+          if (id) { setSelection([]); if (period === 'unscheduled') setPeriod('any') }
+          return Boolean(id)
+        }} />}
       {selection.length ? <div className="tw-bulk-toolbar"><span>已选择 {selection.length} 项</span><Button onClick={() => void bulkUpdate({ done: true })}>标记完成</Button><Button onClick={() => void bulkUpdate({ done: false })}>重开</Button><Select aria-label="批量优先级" placeholder="优先级" value={undefined} options={Object.entries(priorityLabels).map(([value, label]) => ({ value, label }))} onChange={priority => void bulkUpdate({ priority })} style={{ width: 100 }} />{snapshot.tasks.find(task => selection.includes(task.id)) ? <TaskDateControl task={snapshot.tasks.find(task => selection.includes(task.id))!} onChange={patch => void bulkUpdate(patch)} /> : null}<Select placeholder="批量设置负责人" value={null} options={[{ value: '', label: '未指定' }, ...snapshot.people.map(person => ({ value: person.id, label: person.name }))]} onChange={ownerId => void send({ type: 'batch', tasks: snapshot.tasks.filter(task => selection.includes(task.id)).map(task => ({ id: task.id, expectedVersion: task.rowVersion, patch: { ownerId: ownerId || null } })) })} style={{ width: 170 }} /><Button danger onClick={() => Modal.confirm({ zIndex: 1400, title: `删除选中的 ${selection.length} 个任务？`, onOk: () => send({ type: 'batch', tasks: snapshot.tasks.filter(task => selection.includes(task.id)).map(task => ({ id: task.id, expectedVersion: task.rowVersion, delete: true })) }).then(() => setSelection([])) })}>删除</Button><Button onClick={() => setSelection([])}>取消选择</Button></div> : null}
-      {view.mode === 'gantt' ? <TaskWorkspaceGantt sections={sections} collapsed={view.collapsed} onToggle={id => void saveView({ collapsed: view.collapsed.includes(id) ? view.collapsed.filter(value => value !== id) : [...view.collapsed, id] })} onSelect={select} /> : view.mode === 'board' ? <div className="tw-board">{sections.map(section => <section className="tw-board-column" key={section.id} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void drop(section.id) }}><header><strong>{section.title} <span className="tw-muted">{section.tasks.length}</span></strong>{groupMenu(section)}</header>{section.tasks.map(task => <article className="tw-task-card" key={task.id} draggable onDragStart={() => setDrag(task.id)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); void drop(section.id, task) }}><div><Checkbox aria-label={`完成${task.title}`} checked={task.done} onChange={() => void toggleWorkspaceTask(task, snapshot)} /><button className={`tw-plain ${task.done ? 'is-done' : ''}`} onClick={() => select(task.id)}>{task.milestone ? '◆ ' : ''}{task.title}</button></div><div className="tw-card-schedule"><span className={taskOverdue(task) ? 'is-overdue' : ''}>{task.startDate || task.dueDate ? `${taskDateLabel(task.startDate)} — ${taskDateLabel(task.dueDate)}` : '未安排日期'}</span><TaskPersonBadge id={task.ownerId} snapshot={snapshot} /></div>{visible.filter(id => !['ownerId', 'startDate', 'dueDate'].includes(id)).map(id => <div className="tw-card-field" key={id}><span>{fieldOptions.find(field => field.value === id)?.label}</span>{cell(task, id)}</div>)}</article>)}{inlineCreate(section.id, true)}</section>)}{view.groupBy === 'custom' ? <button className="tw-add-group" onClick={() => newGroup()}>＋ 新建分组</button> : null}</div> : <div className="tw-task-table-scroll"><table className="tw-task-table"><thead><tr><th className="tw-task-name"><div className="tw-task-title-wrap"><Checkbox aria-label="选择全部任务" checked={tasks.length > 0 && tasks.every(task => selection.includes(task.id))} indeterminate={selection.length > 0 && selection.length < tasks.length} onChange={event => setSelection(event.target.checked ? tasks.map(task => task.id) : [])} /><span>任务标题</span></div></th>{visible.map(id => <th key={id}>{fieldOptions.find(field => field.value === id)?.label ?? id}</th>)}</tr></thead><tbody>{sections.flatMap(section => [<tr className="tw-group-row" key={`group-${section.id}`} draggable={view.groupBy === 'custom' && !!section.id} onDragStart={() => setDrag(`group:${section.id}`)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (drag?.startsWith('group:')) { const moved = snapshot.groups.find(group => group.id === drag.slice(6)), target = snapshot.groups.find(group => group.id === section.id); if (moved && target) void send({ type: 'save-group', input: { id: moved.id, order: target.order - 0.5 }, expectedVersion: moved.rowVersion }); setDrag(null) } else void drop(section.id) }}><td colSpan={visible.length + 1}><button className="tw-plain" onClick={() => void saveView({ collapsed: view.collapsed.includes(section.id) ? view.collapsed.filter(id => id !== section.id) : [...view.collapsed, section.id] })}>{view.collapsed.includes(section.id) ? '▸' : '▾'} <strong>{section.title}</strong> <span className="tw-muted">{section.tasks.length}</span></button><Button type="text" size="small" aria-label={`在${section.title}新建任务`} icon={<PlusOutlined />} onClick={() => { setCreating(section.id); setNewTitle('') }} />{groupMenu(section)}</td></tr>, ...(!view.collapsed.includes(section.id) ? section.tasks.map(task => <tr className={selectedId === task.id ? 'is-selected' : ''} key={task.id} draggable onDragStart={() => setDrag(task.id)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void drop(section.id, task) }}><td className="tw-task-name"><div className="tw-task-title-wrap"><Checkbox className="tw-row-selection" aria-label={`选择${task.title}`} checked={selection.includes(task.id)} onChange={event => setSelection(values => event.target.checked ? [...values, task.id] : values.filter(id => id !== task.id))} /><button className={`tw-check-circle ${task.done ? 'is-checked' : ''}`} aria-label={`${task.done ? '重开' : '完成'}${task.title}`} onClick={() => void toggleWorkspaceTask(task, snapshot)}>{task.done ? '✓' : ''}</button><Input className={`tw-inline-title ${task.done ? 'is-done' : ''}`} variant="borderless" aria-label={`编辑任务${task.title}`} defaultValue={task.title} key={task.title} prefix={task.parentId ? '↳' : task.milestone ? '◆' : undefined} onBlur={event => { if (event.target.value.trim() && event.target.value !== task.title) void taskSave(task, { title: event.target.value }) }} onPressEnter={event => event.currentTarget.blur()} /><Button className="tw-open-task" type="text" size="small" onClick={() => select(task.id)}>打开</Button></div></td>{visible.map(id => <td key={id}>{cell(task, id)}</td>)}</tr>) : []), <tr className="tw-create-row" key={`create-${section.id}`}><td>{inlineCreate(section.id)}</td><td colSpan={Math.max(1, visible.length)} /></tr>])}</tbody></table>{!sections.length ? <div className="tw-empty-task">{inlineCreate('')}<Empty description="暂无任务，在上方输入标题创建" /></div> : null}{view.groupBy === 'custom' ? <button className="tw-add-group" onClick={() => newGroup()}>＋ 新建分组</button> : null}</div>}
+      {view.mode === 'gantt' ? <TaskWorkspaceGantt sections={sections} collapsed={view.collapsed} onToggle={id => void saveView({ collapsed: view.collapsed.includes(id) ? view.collapsed.filter(value => value !== id) : [...view.collapsed, id] })} onSelect={select} /> : view.mode === 'board' ? <TaskProjectBoard snapshot={snapshot} sections={sections}
+        groupBy={view.groupBy} visible={visible} fieldOptions={fieldOptions} cell={cell} groupMenu={groupMenu}
+        inlineCreate={inlineCreate} select={select} newGroup={newGroup} setDrag={setDrag} drop={drop} onFilter={value => setProjectFilter(projectFilter === value ? undefined : value)} /> : <div className="tw-task-table-scroll"><table className="tw-task-table"><thead><tr><th className="tw-task-name"><div className="tw-task-title-wrap"><Checkbox aria-label="选择全部任务" checked={tasks.length > 0 && tasks.every(task => selection.includes(task.id))} indeterminate={selection.length > 0 && selection.length < tasks.length} onChange={event => setSelection(event.target.checked ? tasks.map(task => task.id) : [])} /><span>任务标题</span></div></th>{visible.map(id => <th key={id}>{fieldOptions.find(field => field.value === id)?.label ?? id}</th>)}</tr></thead><tbody>{sections.flatMap(section => [<tr className="tw-group-row" key={`group-${section.id}`} draggable={view.groupBy === 'custom' && !!section.id} onDragStart={() => setDrag(`group:${section.id}`)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (drag?.startsWith('group:')) { const moved = snapshot.groups.find(group => group.id === drag.slice(6)), target = snapshot.groups.find(group => group.id === section.id); if (moved && target) void send({ type: 'save-group', input: { id: moved.id, order: target.order - 0.5 }, expectedVersion: moved.rowVersion }); setDrag(null) } else void drop(section.id) }}><td colSpan={visible.length + 1}><button className="tw-plain" onClick={() => void saveView({ collapsed: view.collapsed.includes(section.id) ? view.collapsed.filter(id => id !== section.id) : [...view.collapsed, section.id] })}>{view.collapsed.includes(section.id) ? '▸' : '▾'} <strong>{section.title}</strong> <span className="tw-muted">{section.tasks.length}</span></button><Button type="text" size="small" aria-label={`在${section.title}新建任务`} icon={<PlusOutlined />} onClick={() => { setCreating(section.id); setNewTitle('') }} />{groupMenu(section)}</td></tr>, ...(!view.collapsed.includes(section.id) ? section.tasks.map(task => <tr className={selectedId === task.id ? 'is-selected' : ''} key={JSON.stringify([section.id, task.id])} draggable={view.groupBy !== 'projectIds'} onDragStart={() => setDrag(task.id)} onDragEnd={() => setDrag(null)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void drop(section.id, task) }}><td className="tw-task-name"><div className="tw-task-title-wrap"><Checkbox className="tw-row-selection" aria-label={`选择${task.title}`} checked={selection.includes(task.id)} onChange={event => setSelection(values => event.target.checked ? [...values, task.id] : values.filter(id => id !== task.id))} /><button className={`tw-check-circle ${task.done ? 'is-checked' : ''}`} aria-label={`${task.done ? '重开' : '完成'}${task.title}`} onClick={() => void toggleWorkspaceTask(task, snapshot)}>{task.done ? '✓' : ''}</button><Input className={`tw-inline-title ${task.done ? 'is-done' : ''}`} variant="borderless" aria-label={`编辑任务${task.title}`} defaultValue={task.title} key={task.title} prefix={task.parentId ? '↳' : task.milestone ? '◆' : undefined} onBlur={event => { if (event.target.value.trim() && event.target.value !== task.title) void taskSave(task, { title: event.target.value }) }} onPressEnter={event => event.currentTarget.blur()} /><Button className="tw-open-task" type="text" size="small" onClick={() => select(task.id)}>打开</Button></div></td>{visible.map(id => <td key={id}>{cell(task, id)}</td>)}</tr>) : []), <tr className="tw-create-row" key={`create-${section.id}`}><td>{inlineCreate(section.id)}</td><td colSpan={Math.max(1, visible.length)} /></tr>])}</tbody></table>{!sections.length ? <div className="tw-empty-task">{inlineCreate('')}<Empty description="暂无任务，在上方输入标题创建" /></div> : null}{view.groupBy === 'custom' ? <button className="tw-add-group" onClick={() => newGroup()}>＋ 新建分组</button> : null}</div>}
     </>}</>}
     <TaskWorkspaceDetail task={snapshot.tasks.find(task => task.id === selectedId) ?? null} snapshot={snapshot} onClose={() => select(undefined)} onSelect={select} onOpenProject={onOpenProject} />
-    {createDialogGroup !== null ? <TaskCreateDialog projects={snapshot.projects}
-      onClose={() => setCreateDialogGroup(null)} onCreate={async values => {
-        const id = await saveNewTask(createDialogGroup, values)
+    {createDialogGroup !== null ? <TaskCreateDialog projects={snapshot.projects} initialProjectIds={defaults.projectIds}
+      workProject={work} initialWorkId={defaults.workId}
+      onClose={() => setCreateDialogGroup(null)} onCreate={async (values, workId) => {
+        const id = await saveNewTask(createDialogGroup, values, { workId })
         if (id) { setQuery(''); select(id) }
         return id
       }} /> : null}

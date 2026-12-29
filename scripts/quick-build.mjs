@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { acquireBuildLock, cloneTree, hashPaths, inside, readJson, removeManaged, run, runtimeFingerprint, writeJson } from './quick-build-utils.mjs'
 
 const formatVersion = 1
@@ -21,8 +22,22 @@ export function localBuildEnv(env = process.env) {
     pnpm_config_verify_deps_before_run: 'false', npm_config_verify_deps_before_run: 'false',
     pnpm_config_pm_on_fail: 'error', npm_config_manage_package_manager_versions: 'false'
   }
-  for (const name of ['CSC_LINK', 'CSC_KEY_PASSWORD', 'CSC_INSTALLER_LINK', 'CSC_INSTALLER_KEY_PASSWORD', 'CSC_NAME', 'CSC_KEYCHAIN', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER']) delete result[name]
+  for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'CSC_LINK', 'CSC_KEY_PASSWORD', 'CSC_INSTALLER_LINK', 'CSC_INSTALLER_KEY_PASSWORD', 'CSC_NAME', 'CSC_KEYCHAIN', 'APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER']) delete result[name]
   return result
+}
+
+export function quickUpdateConfig(packageJson) {
+  const publish = packageJson.build?.publish
+  const github = (Array.isArray(publish) ? publish : [publish]).find(item => item?.provider === 'github')
+  if (!github?.owner || !github.repo || github.private) throw new Error('请在 package.json 中配置公开的 GitHub 更新仓库')
+  // Keep the quick build local. Only copy the public feed settings into the app.
+  return {
+    provider: 'github',
+    owner: github.owner,
+    repo: github.repo,
+    releaseType: github.releaseType ?? 'release',
+    updaterCacheDirName: `${packageJson.name}-updater`
+  }
 }
 
 export async function quickBuild({ root = rootDefault, force = false } = {}) {
@@ -31,6 +46,8 @@ export async function quickBuild({ root = rootDefault, force = false } = {}) {
   if (process.env.FORGEDESK_QUICK_ARCH && process.env.FORGEDESK_QUICK_ARCH !== process.arch) throw new Error('Node 与 ForgeDesk 架构不同，请使用同架构的 Node 后再构建')
   const packageJson = readJson(join(root, 'package.json'))
   if (packageJson?.name !== 'forgedesk') throw new Error('请选择 ForgeDesk 源码目录')
+  const updateConfig = quickUpdateConfig(packageJson)
+  const updateConfigPath = app => join(app, 'Contents', 'Resources', 'app-update.yml')
   const architecture = process.arch, id = randomUUID(), cache = join(root, '.cache', 'quick-build', 'v1'), outputs = join(root, 'dist', 'quick-build')
   mkdirSync(cache, { recursive: true }); mkdirSync(outputs, { recursive: true })
   const release = acquireBuildLock(join(cache, 'build.lock'))
@@ -85,7 +102,8 @@ export async function quickBuild({ root = rootDefault, force = false } = {}) {
     let reuse = false
     await stage('reuse', '检查上次成功应用', async () => {
       const manifest = latest?.artifactPath && readJson(join(latest.artifactPath, 'Contents', 'Resources', 'quick-build.json'))
-      reuse = !force && latest?.inputs === inputs && latest?.runtime === runtime && latest?.helperKey === helperKey && inside(outputs, latest.artifactPath) && existsSync(latest.artifactPath) && realpathSync(latest.artifactPath) === latest.artifactPath && manifest?.sourceRoot === root && manifest?.inputs === inputs && await validApp(latest.artifactPath)
+      reuse = !force && latest?.inputs === inputs && latest?.runtime === runtime && latest?.helperKey === helperKey && inside(outputs, latest.artifactPath) && existsSync(latest.artifactPath) && realpathSync(latest.artifactPath) === latest.artifactPath && manifest?.sourceRoot === root && manifest?.inputs === inputs &&
+        isDeepStrictEqual(readJson(updateConfigPath(latest.artifactPath)), updateConfig) && await validApp(latest.artifactPath)
       return reuse
     })
     if (reuse) {
@@ -174,6 +192,8 @@ export async function quickBuild({ root = rootDefault, force = false } = {}) {
       const targetHelper = join(assembled, 'Contents', 'Resources', 'MenuBarHelper', 'ForgeDeskMenuBarHelper.app')
       removeManaged(assembled, targetHelper); cloneTree(helperApp, targetHelper)
       await execute('codesign', ['--force', '--deep', '--sign', '-', '--timestamp=none', targetHelper], { capture: true })
+      // JSON is a YAML subset understood by electron-updater. Write it even when the shell was cached.
+      writeJson(updateConfigPath(assembled), updateConfig)
       writeJson(join(assembled, 'Contents', 'Resources', 'quick-build.json'), { formatVersion, sourceRoot: root, inputs, runtime, architecture, helperKey, builtAt: new Date().toISOString(), localOnly: true })
       return false
     })

@@ -1,4 +1,5 @@
 import { MobileAccessPanel } from './mobile-access-panel'
+import { RsaPrivateKeyTransferModal, type RsaTransferAction } from './rsa-private-key-transfer-modal'
 import { CommitGraphCell, GitGraphHeader, GitGraphScroll, GitParentRelations, useGitGraphLayout } from './git-graph-controls'
 import { message } from './app-message'
 import { configurationTargets, type ConfigurationRequest } from './configuration-guidance'
@@ -115,8 +116,11 @@ import { ProjectRuntimePanel } from './project-runtime-panel'
 import { MonitoringWorkspace } from './monitoring-workspace'
 import { ProjectOperationsPanel, type OperationsView } from './project-operations-panel'
 import { ServiceHealthControls } from './service-health-controls'
+import { DomainRemovalButton, RemovedServiceDomains, UnbindServiceButton, UnboundServices } from './service-local-actions'
 import { domainHealth } from './project-operations-view'
 import { domainHealthStaleMs, isOperationsStale } from '../../shared/project-operations'
+import { AiDashboard } from './ai-dashboard'
+import { AiServicesPanel } from './ai-services-panel'
 import { GLOBAL_DIRECTORY, TOOL_DIRECTORY, SETTINGS_DIRECTORY, findDirectory, globalPage, legacyRoute, projectPage, routeLabel, workspaceLayoutKey, type AppRoute, type ProjectRoute } from './workspace-navigation'
 import type {
   AppRuntimeInfo,
@@ -225,6 +229,7 @@ import {
 } from './app-navigation'
 import { createAppTitlebarBreadcrumbs, type AppTitlebarProjectLocation } from './app-titlebar-breadcrumb'
 import { AiChatPanel } from './ai-chat-panel'
+import { WorkAssistantPanel } from './work-assistant-panel'
 import { AiToolsPanel, type CodexWorkspaceTarget } from './ai-tools-panel'
 import { CodexWorkspacePanel } from './codex-workspace-panel'
 import { CursorWorkspacePanel } from './cursor-workspace-panel'
@@ -242,7 +247,7 @@ import {
 } from './lark-bitable-view'
 import { ProjectDeploymentPanel } from './project-deployment-panel'
 import { InitializationWizard } from './initialization-wizard'
-import { createAppUpdateViewModel } from './app-update-view'
+import { AppUpdateButton, AppUpdateDetails, useAppUpdates } from './app-update-panel'
 import { createDiffResultLines, createSourceDiffLines, type DiffDisplayLine } from './diff-view'
 import {
   compareEnvFiles,
@@ -1449,6 +1454,7 @@ function AppStatusBar({
   quickBuildState,
   quickBuildTooltip,
   versionLabel,
+  updates,
   onQuickBuild,
   onInspectQuickBuild,
   onForceQuickBuild,
@@ -1472,6 +1478,7 @@ function AppStatusBar({
   quickBuildState: QuickBuildState
   quickBuildTooltip: JSX.Element
   versionLabel: string
+  updates: ReturnType<typeof useAppUpdates>
   onQuickBuild: () => void
   onInspectQuickBuild: () => void
   onForceQuickBuild: () => void
@@ -1529,56 +1536,8 @@ function AppStatusBar({
       {chromePreferences.codexStatus === 'bottom' ? <CodexStatusControl placement="bottom" onOpenCodex={onOpenCodex} onOpenCodexMonitor={onOpenCodexMonitor} onOpenForgeProject={onOpenForgeProject} /> : null}
       {showAppModeSwitcher ? <AppModeSwitcher mode={appMode} onChange={onAppModeChange} compact /> : null}
       <span className="app-status-bar-item app-status-bar-static app-status-bar-ready">Ready</span>
-      {versionLabel ? <span className="app-status-bar-item app-status-bar-static app-status-bar-version">{versionLabel}</span> : null}
+      {versionLabel ? <AppUpdateButton className="app-status-bar-item app-status-bar-static app-status-bar-version" updates={updates} versionLabel={versionLabel} /> : null}
     </div>
-  )
-}
-
-function AppUpdateBanner({
-  state,
-  busy,
-  onInstall,
-  onOpenReleases
-}: {
-  state: AppUpdateState
-  busy: boolean
-  onInstall: () => void
-  onOpenReleases: () => void
-}): JSX.Element | null {
-  if (state.status !== 'available' && state.status !== 'downloading' && state.status !== 'downloaded') {
-    return null
-  }
-
-  const view = createAppUpdateViewModel(state)
-  const action = state.status === 'downloaded' ? (
-    <Button type="primary" size="small" loading={busy} onClick={onInstall}>
-      {view.primaryLabel}
-    </Button>
-  ) : (
-    <Button size="small" onClick={onOpenReleases}>
-      查看发布说明
-    </Button>
-  )
-
-  return (
-    <Alert
-      className="app-update-banner"
-      type={state.status === 'downloaded' ? 'success' : 'info'}
-      showIcon
-      message={view.title}
-      description={
-        <Space direction="vertical" size={4}>
-          <span>{view.description}</span>
-          {state.status === 'downloading' ? <Progress percent={Math.round(state.percent ?? 0)} size="small" showInfo={false} /> : null}
-          {state.releaseNotes ? (
-            <Typography.Paragraph className="app-update-notes" type="secondary" ellipsis={{ rows: 3, expandable: true, symbol: '展开' }}>
-              {state.releaseNotes}
-            </Typography.Paragraph>
-          ) : null}
-        </Space>
-      }
-      action={action}
-    />
   )
 }
 
@@ -2118,10 +2077,12 @@ function RepositoryIdentityModal({
 }
 
 function isAiSettingsReady(settings: AiSettingsView | null): boolean {
+  if (settings?.services && settings.services.primary !== 'configured') return settings.enabled
   return Boolean(settings?.enabled && ((settings.provider === 'codex-cli' || settings.provider === 'cursor-cli') || (settings.apiKeyConfigured && settings.model)))
 }
 
 function isLocalCodexAutoCommitEnabled(settings: AiSettingsView | null): boolean {
+  if (settings?.services && settings.services.primary !== 'configured') return settings.enabled && settings.services.primary === 'codex-cli' && !settings.services.fallback
   return Boolean(settings?.enabled && (settings.provider === 'codex-cli' || settings.provider === 'codex-local-api'))
 }
 
@@ -2185,7 +2146,7 @@ type AiSettingsSectionProps = {
 }
 
 function AiSettingsSection({ form, settings, loading, saving, status, checking, onCheck, onRefresh, onSave }: AiSettingsSectionProps): JSX.Element {
-  const aiReady = isAiSettingsReady(settings)
+  const aiReady = isAiSettingsReady(settings && { ...settings, services: undefined })
   const provider = Form.useWatch('provider', form) ?? settings?.provider ?? 'openai-compatible'
   const providerPreset = AI_PROVIDER_PRESETS[provider]
   const selectedModel = Form.useWatch('model', form)
@@ -2262,6 +2223,8 @@ function AiSettingsSection({ form, settings, loading, saving, status, checking, 
       </div>
       <Tabs items={[
         { key: 'provider', label: '模型提供商', children: <>
+      {settings?.services && settings.services.primary !== 'configured' &&
+        <Alert showIcon type="info" className="settings-module-alert" message="系统 AI 的选择由「AI 工作台 → AI 服务」管理。这里的连接检测只针对下方提供商。" />}
       <Alert
         className="settings-module-alert"
         type={verified ? 'success' : statusFailed ? 'error' : aiReady ? 'warning' : 'info'}
@@ -3421,47 +3384,13 @@ function SettingsPanel({
   const [selectingImportFile, setSelectingImportFile] = useState(false)
   const [workingGpgKey, setWorkingGpgKey] = useState<string | null>(null)
   const [workingSshKeyPath, setWorkingSshKeyPath] = useState<string | null>(null)
-  const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>({
-    status: 'idle',
-    currentVersion: ''
-  })
-  const [appUpdateStateLoaded, setAppUpdateStateLoaded] = useState(false)
-  const [checkingAppUpdate, setCheckingAppUpdate] = useState(false)
-  const [installingAppUpdate, setInstallingAppUpdate] = useState(false)
+  const updates = useAppUpdates()
+  const appUpdateState = updates.state
   const [menuBarStatus, setMenuBarStatus] = useState<MenuBarManagerStatus | null>(null)
   const [loadingMenuBarStatus, setLoadingMenuBarStatus] = useState(false)
   const [savingMenuBarSettings, setSavingMenuBarSettings] = useState(false)
   const [workingMenuBarAction, setWorkingMenuBarAction] = useState<string | null>(null)
   const [refreshingSettingsOverview, setRefreshingSettingsOverview] = useState(false)
-
-  useEffect(() => {
-    if (!window.forgeDesk) {
-      return undefined
-    }
-
-    let mounted = true
-
-    window.forgeDesk
-      .getAppUpdateState()
-      .then((state) => {
-        if (mounted) {
-          setAppUpdateState(state)
-        }
-      })
-      .catch((error) => message.error(getErrorMessage(error)))
-      .finally(() => {
-        if (mounted) {
-          setAppUpdateStateLoaded(true)
-        }
-      })
-
-    const unsubscribe = window.forgeDesk.onAppUpdateState((state) => setAppUpdateState(state))
-
-    return () => {
-      mounted = false
-      unsubscribe()
-    }
-  }, [])
 
   useEffect(() => {
     if (!window.forgeDesk) {
@@ -3642,21 +3571,6 @@ function SettingsPanel({
     }
   }
 
-  async function refreshAppUpdateState(): Promise<void> {
-    if (!window.forgeDesk) {
-      setAppUpdateStateLoaded(true)
-      return
-    }
-
-    try {
-      setAppUpdateState(await window.forgeDesk.getAppUpdateState())
-    } catch (error) {
-      message.error(getErrorMessage(error))
-    } finally {
-      setAppUpdateStateLoaded(true)
-    }
-  }
-
   async function refreshSettingsOverview(): Promise<void> {
     setRefreshingSettingsOverview(true)
 
@@ -3670,7 +3584,7 @@ function SettingsPanel({
         refreshPlaneSettings(),
         refreshOaSettings(),
         refreshMenuBarStatus(),
-        refreshAppUpdateState()
+        updates.request('getAppUpdateState')
       ])
     } finally {
       setRefreshingSettingsOverview(false)
@@ -4627,57 +4541,6 @@ function SettingsPanel({
     await window.forgeDesk.openGitDownload()
   }
 
-  async function checkAppUpdate(): Promise<void> {
-    if (!window.forgeDesk) {
-      message.warning('请在 ForgeDesk 桌面应用中检查更新')
-      return
-    }
-
-    setCheckingAppUpdate(true)
-
-    try {
-      const state = await window.forgeDesk.checkAppUpdate()
-      setAppUpdateState(state)
-
-      if (state.status === 'not-available') {
-        message.success('ForgeDesk 已经是最新版本')
-      } else if (state.status === 'error') {
-        message.error(state.error || '更新检查失败')
-      }
-    } finally {
-      setCheckingAppUpdate(false)
-    }
-  }
-
-  async function installAppUpdate(): Promise<void> {
-    if (!window.forgeDesk) {
-      message.warning('请在 ForgeDesk 桌面应用中安装更新')
-      return
-    }
-
-    setInstallingAppUpdate(true)
-
-    try {
-      const state = await window.forgeDesk.installAppUpdate()
-      setAppUpdateState(state)
-
-      if (state.status === 'error') {
-        message.error(state.error || '新版还没有下载完成')
-      }
-    } finally {
-      setInstallingAppUpdate(false)
-    }
-  }
-
-  async function openAppReleases(): Promise<void> {
-    if (!window.forgeDesk) {
-      message.warning('请在 ForgeDesk 桌面应用中打开发布页')
-      return
-    }
-
-    await window.forgeDesk.openAppReleases()
-  }
-
   const aiStatusFailed = Boolean(aiRuntimeStatus && aiSettings && aiRuntimeStatus.provider === aiSettings.provider && (aiRuntimeStatus.available === false || aiRuntimeStatus.usable === false))
 
   function resolveSettingsModuleState(key: SettingsOverviewModuleKey): Pick<SettingsOverviewModule, 'status' | 'secondary'> {
@@ -4815,6 +4678,11 @@ function SettingsPanel({
         if (loadingAiSettings || aiSettings === null) {
           return { status: { kind: 'loading', label: '读取中' } }
         }
+        if (aiSettings.services && aiSettings.services.primary !== 'configured') {
+          return aiSettings.enabled
+            ? { status: { kind: 'saved', label: '已设置' }, secondary: '由 AI 工作台的服务选择管理' }
+            : { status: { kind: 'disabled', label: '未启用' }, secondary: '可在 AI 工作台开启' }
+        }
         if (aiStatusFailed) {
           return { status: { kind: 'error', label: '检测失败' }, secondary: '请检查模型、地址或 API Key' }
         }
@@ -4829,11 +4697,17 @@ function SettingsPanel({
         }
         return { status: { kind: 'not-configured', label: '未配置' }, secondary: '选择模型并保存 API 设置' }
       case 'updates':
-        if (!appUpdateStateLoaded) {
+        if (!updates.loaded) {
           return { status: { kind: 'loading', label: '读取中' } }
         }
         if (appUpdateState.status === 'error') {
-          return { status: { kind: 'error', label: '检查失败' }, secondary: appUpdateState.error || '请稍后重试' }
+          return { status: { kind: 'error', label: '更新失败' }, secondary: appUpdateState.error || '请稍后重试' }
+        }
+        if (appUpdateState.status === 'checking') {
+          return { status: { kind: 'loading', label: '检查中' } }
+        }
+        if (appUpdateState.status === 'available') {
+          return { status: { kind: 'attention', label: '发现新版' }, secondary: appUpdateState.availableVersion }
         }
         if (appUpdateState.status === 'downloaded') {
           return { status: { kind: 'attention', label: '待安装' }, secondary: appUpdateState.availableVersion ? `新版本 ${appUpdateState.availableVersion}` : '新版已下载' }
@@ -5924,43 +5798,10 @@ function SettingsPanel({
   }
 
   function renderUpdatesModule(): JSX.Element {
-    const view = createAppUpdateViewModel(appUpdateState)
-    const isBusy = view.primaryAction === 'busy' || checkingAppUpdate || installingAppUpdate
-    const primaryAction = view.primaryAction === 'install' ? installAppUpdate : checkAppUpdate
-
     return (
       <div className="panel settings-module-panel">
-        {renderModuleHeader(
-          '应用更新',
-          'ForgeDesk 会从 GitHub Releases 检查、下载并安装新版本。',
-          <Button icon={<GithubOutlined />} onClick={openAppReleases}>
-            打开 Releases
-          </Button>
-        )}
-        <Descriptions column={1} size="small" className="setup-description">
-          <Descriptions.Item label="当前版本">{appUpdateState.currentVersion || '未知'}</Descriptions.Item>
-          <Descriptions.Item label="发布源">GitHub Releases / IEatLemons/ForgeDesk</Descriptions.Item>
-          <Descriptions.Item label="新版">{appUpdateState.availableVersion || '暂无'}</Descriptions.Item>
-        </Descriptions>
-        <Alert
-          className="settings-module-alert"
-          type={appUpdateState.status === 'error' ? 'error' : appUpdateState.status === 'downloaded' ? 'success' : 'info'}
-          showIcon
-          message={view.title}
-          description={view.description}
-        />
-        <Space wrap>
-          <Button
-            type="primary"
-            icon={view.primaryAction === 'install' ? <ReloadOutlined /> : <DownloadOutlined />}
-            loading={isBusy}
-            disabled={view.primaryAction === 'busy'}
-            onClick={primaryAction}
-          >
-            {view.primaryLabel}
-          </Button>
-          {appUpdateState.status === 'downloading' && <Tag color="blue">{Math.round(appUpdateState.percent ?? 0)}%</Tag>}
-        </Space>
+        {renderModuleHeader('应用更新', '启动时自动检查，之后每小时检查一次。发现新版后会在后台下载。')}
+        <AppUpdateDetails updates={updates} />
       </div>
     )
   }
@@ -6370,6 +6211,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
   const [connections, setConnections] = useState<ServiceConnection[]>([])
   const [services, setServices] = useState<ProjectService[]>([])
   const [allServices, setAllServices] = useState<ProjectService[]>([])
+  const [unboundServices, setUnboundServices] = useState<ProjectService[]>([])
   const [loading, setLoading] = useState(false)
   const [workingConnectionId, setWorkingConnectionId] = useState<string | null>(null)
   const [syncingConnectionId, setSyncingConnectionId] = useState<string | null>(null)
@@ -6402,13 +6244,15 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
     setLoading(true)
 
     try {
-      const [nextConnections, nextServices] = await Promise.all([
-        window.forgeDesk.listServiceConnections(project?.id),
-        project ? window.forgeDesk.listProjectServices(project.id) : window.forgeDesk.listAllProjectServices()
+      const [nextConnections, nextServices, nextUnbound] = await Promise.all([
+        window.forgeDesk.listServiceConnections(project.id),
+        window.forgeDesk.listProjectServices(project.id),
+        window.forgeDesk.listUnboundProjectServices(project.id)
       ])
       setConnections(nextConnections)
       setServices(nextServices)
       setAllServices(nextServices)
+      setUnboundServices(nextUnbound)
     } catch (error) {
       message.error(getErrorMessage(error))
     } finally {
@@ -6522,7 +6366,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
   function confirmDeleteConnection(connection: ServiceConnection): void {
     Modal.confirm({
       title: `删除平台连接 ${connection.name}？`,
-      content: '会删除 ForgeDesk 中保存的 Token，以及通过这个连接同步出来的服务；不会删除 Vercel / Railway 上的真实项目。',
+      content: '会删除 ForgeDesk 保存的凭据、此连接下的所有本地服务和检查历史，包括已解绑的服务与已移除的域名。Vercel / Railway 上的项目不受影响。',
       okText: '删除',
       okButtonProps: { danger: true },
       cancelText: '取消',
@@ -6637,6 +6481,19 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
   function updateServiceState(nextService: ProjectService): void {
     setAllServices((currentServices) => currentServices.map((service) => (service.id === nextService.id ? nextService : service)))
     setServices((currentServices) => currentServices.map((service) => (service.id === nextService.id ? nextService : service)))
+  }
+
+  function handleUnbound(serviceId: string): void {
+    setDetailServiceId(current => current === serviceId ? null : current)
+    setServices(current => current.filter(service => service.id !== serviceId))
+    setAllServices(current => current.filter(service => service.id !== serviceId))
+    void loadServiceSettings()
+  }
+
+  function handleBound(bound: ProjectService[], serviceId: string): void {
+    setServices(bound)
+    setAllServices(bound)
+    setUnboundServices(current => current.filter(service => service.id !== serviceId))
   }
 
   async function saveService(): Promise<void> {
@@ -6791,7 +6648,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
     {
       title: '操作',
       key: 'actions',
-      width: 170,
+      width: 250,
       render: (_, service) => (
         <Space>
           <Button
@@ -6814,6 +6671,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
           >
             编辑
           </Button>
+          {project && <UnbindServiceButton project={project} service={service} size="small" onUnbound={handleUnbound} disabled={!!syncingConnectionId} />}
         </Space>
       )
     }
@@ -6872,7 +6730,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
     {
       title: '操作',
       key: 'actions',
-      width: 230,
+      width: 250,
       render: (_, service) => {
         const logActions = getServiceEnvironmentLogActions(service, environmentName)
 
@@ -6914,6 +6772,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
             >
               编辑
             </Button>
+            {project && <UnbindServiceButton project={project} service={service} size="small" onUnbound={handleUnbound} disabled={!!syncingConnectionId} />}
           </Space>
         )
       }
@@ -6935,7 +6794,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
 
   return (
     <Space id="project-service-settings" direction="vertical" size={16} className="project-service-settings">
-      <Alert type="info" showIcon message="当前项目的平台连接" description="在这里配置当前项目的 Vercel / Railway Token。保存后点击同步，服务会自动加入当前项目。" />
+      <Alert type="info" showIcon message="当前项目的平台连接" description="配置 Vercel / Railway Token 后点击同步，新服务会自动加入当前项目。已解绑的服务需手动重新绑定。" />
       <div className="remote-manager-toolbar service-settings-toolbar">
         <Typography.Title level={4}>平台连接与凭据</Typography.Title>
         <Button icon={<ReloadOutlined />} loading={syncingConnectionId === 'all'} disabled={connections.length === 0} onClick={() => syncConnection()}>同步当前项目</Button>
@@ -6951,10 +6810,16 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
           </div>
         ))}
       </div>
-      <div className="remote-manager-toolbar service-settings-toolbar"><Typography.Title level={4}>项目服务</Typography.Title></div>
+      <div className="remote-manager-toolbar service-settings-toolbar">
+        <Typography.Title level={4}>项目服务</Typography.Title>
+        <UnboundServices project={project} services={unboundServices} onBound={handleBound} />
+      </div>
       <div className="service-provider-section-list">
         {serviceSections.map((section) => {
           const railwayGroups = section.provider === 'railway' ? createRailwayProjectEnvironmentGroups(section.items) : []
+          const emptyDescription = unboundServices.some(item => item.provider === section.provider)
+            ? `暂无已绑定的 ${section.label} 服务，可从「已解绑服务」重新绑定`
+            : `配置 ${section.label} 连接后点击同步，服务会自动加入当前项目`
 
           return (
             <div key={section.provider} className="service-provider-section">
@@ -7027,7 +6892,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
                     }))}
                   />
                 ) : (
-                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={isProjectMode ? '配置 Railway 连接后点击同步，服务会自动加入当前项目' : '暂无 Railway 服务配置'} />
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyDescription} />
                 )
               ) : (
                 <Table
@@ -7046,7 +6911,7 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
                     emptyText: (
                       <Empty
                         image={Empty.PRESENTED_IMAGE_SIMPLE}
-                        description={isProjectMode ? `配置 ${section.label} 连接后点击同步，服务会自动加入当前项目` : `暂无 ${section.label} 服务配置`}
+                        description={emptyDescription}
                       />
                     )
                   }}
@@ -7058,9 +6923,11 @@ function ProjectServiceSettings({ project, repositories = [] }: { project?: Proj
       </div>
 
       <ServiceDetailDrawer
+        project={project}
         service={detailService}
         open={Boolean(detailService)}
         onClose={() => setDetailServiceId(null)}
+        onUnbound={handleUnbound}
         onServiceChange={updateServiceState}
         onEdit={(service) => {
           setDetailServiceId(null)
@@ -7689,22 +7556,26 @@ function DeploymentApprovalModal({
 }
 
 function ServiceDetailDrawer({
+  project,
   service,
   open,
   initialTab = 'environments',
   onClose,
+  onUnbound,
   onServiceChange,
   onEdit
 }: {
+  project: Project
   service: ProjectService | null
   open: boolean
   initialTab?: string
   onClose: () => void
-  onServiceChange: (service: ProjectService, options?: { healthOnly?: boolean }) => void
+  onUnbound: (serviceId: string) => void
+  onServiceChange: (service: ProjectService, options?: { localOnly?: boolean }) => void
   onEdit: (service: ProjectService) => void
 }): JSX.Element {
   const [liveService, setLiveService] = useState<ProjectService | null>(null)
-  const activeService = liveService ?? service
+  const activeService = liveService?.id === service?.id ? liveService : service
   const [logEnvironment, setLogEnvironment] = useState<ProjectServiceEnvironment | null>(null)
   const [logMode, setLogMode] = useState<'build' | 'runtime'>('build')
   const [logLines, setLogLines] = useState<ServiceEnvironmentLogLine[]>([])
@@ -7732,9 +7603,9 @@ function ServiceDetailDrawer({
   const [envForm] = Form.useForm<VercelEnvVarForm>()
   const [domainForm] = Form.useForm<VercelDomainForm>()
 
-  function applyServiceUpdate(nextService: ProjectService, healthOnly = false): void {
+  function applyServiceUpdate(nextService: ProjectService, localOnly = false): void {
     setLiveService(nextService)
-    onServiceChange(nextService, { healthOnly })
+    onServiceChange(nextService, { localOnly })
   }
 
   useEffect(() => {
@@ -7766,7 +7637,9 @@ function ServiceDetailDrawer({
       if (id !== projectId) return
       void window.forgeDesk.listProjectServices(projectId).then(services => {
         const updated = services.find(item => item.id === service.id)
-        if (!disposed && updated) setLiveService(updated)
+        if (disposed) return
+        if (updated) setLiveService(updated)
+        else onClose()
       }).catch(() => undefined)
     })
     return () => { disposed = true; unsubscribe() }
@@ -8022,16 +7895,17 @@ function ServiceDetailDrawer({
     }
   }
 
-  function confirmRemoveDomain(domain: ProjectServiceDomain): void {
-    if (!activeService || !window.forgeDesk) {
+  function confirmRemoveVercelDomain(domain: ProjectServiceDomain): void {
+    if (!activeService || activeService.provider !== 'vercel' || !window.forgeDesk) {
       return
     }
 
     Modal.confirm({
       title: `从 Vercel 移除 ${domain.domain}？`,
-      content: '这个操作不会删除 DNS 服务商里的记录。',
-      okText: '移除',
+      content: `将解除此域名与 Vercel 项目「${activeService.externalProjectName || activeService.externalProjectId || activeService.name}」的线上绑定，可能影响访问。DNS 记录不会被删除。若域名已迁移，请取消并选择「仅移除本地配置」。`,
+      okText: '从 Vercel 移除',
       cancelText: '取消',
+      autoFocusButton: 'cancel',
       okButtonProps: { danger: true },
       onOk: async () => {
         setWorkingDomain(domain.domain)
@@ -8039,9 +7913,12 @@ function ServiceDetailDrawer({
         try {
           const nextService = await window.forgeDesk.removeServiceDomain(activeService.id, domain.domain, false)
           applyServiceUpdate(nextService)
-          message.success('域名已移除')
+          message.success('已从 Vercel 移除域名')
         } catch (error) {
-          message.error(getErrorMessage(error))
+          const detail = getErrorMessage(error)
+          message.error(/"invalidToken"\s*:\s*true/i.test(detail)
+            ? 'Vercel 凭据无效。请更新运行配置中的 Token，或在迁移后选择「仅移除本地配置」。'
+            : detail)
         } finally {
           setWorkingDomain(null)
         }
@@ -8385,6 +8262,7 @@ function ServiceDetailDrawer({
     {
       title: '域名',
       key: 'domain',
+      width: 250,
       render: (_, domain) => (
         <Space direction="vertical" size={2}>
           <TableText value={domain.domain} />
@@ -8425,18 +8303,26 @@ function ServiceDetailDrawer({
       title: '操作',
       key: 'actions',
       width: 220,
+      fixed: 'right',
       render: (_, domain) =>
-        serviceCapabilities?.canManageDomains ? (
+        activeService ? (
           <Space wrap size={6}>
-            <Button size="small" loading={workingDomain === domain.domain} onClick={() => verifyDomain(domain)}>
-              验证
-            </Button>
-            <Button size="small" loading={workingDomain === domain.domain} onClick={() => inspectDomainConfig(domain)}>
-              DNS
-            </Button>
-            <Button size="small" danger icon={<DeleteOutlined />} loading={workingDomain === domain.domain} onClick={() => confirmRemoveDomain(domain)}>
-              移除
-            </Button>
+            {serviceCapabilities?.canManageDomains && <>
+              <Button size="small" loading={workingDomain === domain.domain} onClick={() => verifyDomain(domain)}>
+                验证
+              </Button>
+              <Button size="small" loading={workingDomain === domain.domain} onClick={() => inspectDomainConfig(domain)}>
+                DNS
+              </Button>
+            </>}
+            <DomainRemovalButton
+              project={project}
+              service={activeService}
+              domain={domain}
+              disabled={!!workingDomain}
+              onRemoved={next => applyServiceUpdate(next, true)}
+              onRemoveRemote={serviceCapabilities?.canManageDomains ? () => confirmRemoveVercelDomain(domain) : undefined}
+            />
           </Space>
         ) : (
           '-'
@@ -8452,9 +8338,12 @@ function ServiceDetailDrawer({
       width="min(980px, 100vw)"
       onClose={onClose}
       extra={activeService ? (
-        <Button icon={<EditOutlined />} onClick={() => onEdit(activeService)}>
-          编辑
-        </Button>
+        <Space>
+          <UnbindServiceButton project={project} service={activeService} onUnbound={onUnbound} disabled={!!workingDomain} />
+          <Button icon={<EditOutlined />} onClick={() => onEdit(activeService)}>
+            编辑
+          </Button>
+        </Space>
       ) : null}
     >
       {activeService && summary ? (
@@ -8588,21 +8477,24 @@ function ServiceDetailDrawer({
                 label: '域名监控',
                 children: (
                   <Space direction="vertical" size={16} className="service-detail-tab">
-                    {serviceCapabilities?.canManageDomains ? (
-                      <div className="service-detail-toolbar">
-                        <Typography.Title level={5}>项目域名</Typography.Title>
-                        <Button type="primary" icon={<PlusOutlined />} onClick={openDomainModal}>
-                          新增域名
-                        </Button>
-                      </div>
-                    ) : null}
+                    <div className="service-detail-toolbar">
+                      <Typography.Title level={5}>项目域名</Typography.Title>
+                      <Space wrap>
+                        <RemovedServiceDomains project={project} service={activeService} onRestored={next => applyServiceUpdate(next, true)} />
+                        {serviceCapabilities?.canManageDomains && (
+                          <Button type="primary" icon={<PlusOutlined />} onClick={openDomainModal}>
+                            新增域名
+                          </Button>
+                        )}
+                      </Space>
+                    </div>
                     <Table
                       rowKey="id"
                       size="small"
                       columns={domainColumns}
                       dataSource={monitorableDomains}
                       pagination={false}
-                      scroll={{ x: 1120 }}
+                      scroll={{ x: 1380 }}
                       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无自定义域名" /> }}
                     />
                   </Space>
@@ -9740,7 +9632,7 @@ function GitCommitModal({
     const trimmedTag = commitTag.trim()
 
     if (!trimmedMessage) {
-      const settings = aiSettings ?? await refreshCommitAiSettings()
+      const settings = await refreshCommitAiSettings()
 
       if (isLocalCodexAutoCommitEnabled(settings)) {
         message.loading({ content: '正在由本地 Codex 生成提交信息…', key: 'commit-message-generation' })
@@ -12145,7 +12037,7 @@ function GitWorkspacePanel({ repositories, compact = false }: { repositories: Re
     let messageToCommit = commitMessage.trim()
 
     if (!messageToCommit) {
-      const settings = aiSettings ?? await refreshWorkspaceAiSettings()
+      const settings = await refreshWorkspaceAiSettings()
 
       if (isLocalCodexAutoCommitEnabled(settings)) {
         if (!isAiSettingsReady(settings)) {
@@ -14244,7 +14136,19 @@ function ProjectOperationsWorkspace({ project, repositories, view, route, visibl
     {view === 'environments' || view === 'monitoring' ? <ProjectRuntimePanel projectId={project.id} visible={visible} onConfigure={configure} compactEmpty /> : null}
     {view === 'domains' ? <Collapse items={[{ key: 'cloudflare', label: 'Cloudflare DNS 管理', children: <ProjectCloudflareSettings project={project} view="operations" onConfigure={configure} /> }]} /> : null}
     <Drawer title="新建部署 · 发布目标与任务" width="min(1100px, 100vw)" open={wizardOpen} onClose={() => setWizardOpen(false)}>{wizardOpen ? <ProjectDeploymentPanel project={project} repositories={repositories} open={visible && wizardOpen} onConfigureConnection={configure} /> : null}</Drawer>
-    <ServiceDetailDrawer service={detail?.service ?? null} open={Boolean(detail)} initialTab={detail?.tab} onClose={() => setDetail(null)} onEdit={configure} onServiceChange={(service, options) => { setDetail(current => current ? { ...current, service } : null); if (!options?.healthOnly) window.dispatchEvent(new CustomEvent('project-services-changed', { detail: project.id })) }} />
+    <ServiceDetailDrawer
+      project={project}
+      service={detail?.service ?? null}
+      open={Boolean(detail)}
+      initialTab={detail?.tab}
+      onClose={() => setDetail(null)}
+      onUnbound={id => setDetail(current => current?.service.id === id ? null : current)}
+      onEdit={configure}
+      onServiceChange={(service, options) => {
+        setDetail(current => current?.service.id === service.id ? { ...current, service } : current)
+        if (!options?.localOnly) window.dispatchEvent(new CustomEvent('project-services-changed', { detail: project.id }))
+      }}
+    />
   </>
 }
 
@@ -20779,7 +20683,7 @@ function ToolsPanel(): JSX.Element {
     {
       key: 'rsa',
       title: 'RSA 私钥',
-      description: '生成并管理本地私钥记录，方便为不同服务保留清晰备注。',
+      description: '生成、导入 RSA 私钥，或用加密备份在设备间迁移。',
       category: 'security',
       categoryLabel: '安全与凭证',
       icon: <KeyOutlined />,
@@ -21602,6 +21506,7 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
   const [form] = Form.useForm<RsaPrivateKeyGenerationForm>()
   const [editForm] = Form.useForm<RsaPrivateKeyEditForm>()
   const [records, setRecords] = useState<RsaPrivateKeyRecord[]>([])
+  const [transfer, setTransfer] = useState<RsaTransferAction | null>(null)
   const [loadingRecords, setLoadingRecords] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [generationModalOpen, setGenerationModalOpen] = useState(false)
@@ -21753,6 +21658,14 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
             <Tooltip title="复制十六进制指纹">
               <Button size="small" icon={<CopyOutlined />} aria-label="复制十六进制指纹" onClick={() => copyText(record.fingerprintHex, 'SHA-256 十六进制指纹已复制')} />
             </Tooltip>
+            <Tooltip title="导出私钥">
+              <Button
+                size="small"
+                icon={<DownloadOutlined />}
+                aria-label="导出私钥"
+                onClick={() => setTransfer({ type: 'export', record: { id: record.id, name: record.name } })}
+              />
+            </Tooltip>
             <Tooltip title="命名和备注">
               <Button size="small" icon={<EditOutlined />} onClick={() => openEditRecord(record)} />
             </Tooltip>
@@ -21782,9 +21695,15 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
       <div className="section-heading">
         <div>
           <Typography.Title level={2}>RSA 私钥</Typography.Title>
-          <Typography.Text type="secondary">生成 RSA 私钥，并保留可命名、可备注的本地记录。</Typography.Text>
+          <Typography.Text type="secondary">在本机管理私钥，用加密备份迁移到其他设备。</Typography.Text>
         </div>
         <Space wrap>
+          <Button icon={<UploadOutlined />} onClick={() => setTransfer({ type: 'import' })}>
+            导入私钥
+          </Button>
+          <Button icon={<DownloadOutlined />} disabled={loadingRecords || !records.length} onClick={() => setTransfer({ type: 'export' })}>
+            导出全部
+          </Button>
           <Button className="rsa-generate-action" type="primary" icon={<KeyOutlined />} onClick={() => setGenerationModalOpen(true)}>
             生成 RSA 私钥
           </Button>
@@ -21800,8 +21719,8 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
             <FileTextOutlined />
           </span>
           <div>
-            <Typography.Title level={3}>已生成记录</Typography.Title>
-            <Typography.Text type="secondary">复制公钥或私钥，维护名称和备注。</Typography.Text>
+            <Typography.Title level={3}>本机私钥</Typography.Title>
+            <Typography.Text type="secondary">复制公钥或私钥，单独导出记录，维护名称和备注。</Typography.Text>
           </div>
         </div>
 
@@ -21813,9 +21732,18 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
           loading={loadingRecords}
           pagination={false}
           scroll={{ x: 1080 }}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有生成 RSA 私钥" /> }}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有私钥，可以生成或导入" /> }}
         />
       </div>
+
+      {transfer && (
+        <RsaPrivateKeyTransferModal
+          action={transfer}
+          count={records.length}
+          onClose={() => setTransfer(null)}
+          onImported={refreshRecords}
+        />
+      )}
 
       <Modal
         title="生成 RSA 私钥"
@@ -21828,7 +21756,7 @@ function RsaPrivateKeyTool({ onBack }: { onBack: () => void }): JSX.Element {
         onOk={() => form.submit()}
         onCancel={closeGenerationModal}
       >
-        <Alert type="info" showIcon message="私钥完整内容只保存在本机应用数据库中。" />
+        <Alert type="info" showIcon message="生成的私钥保存在本机应用数据库中。导出时需要设置密码。" />
         <Form form={form} layout="vertical" className="rsa-generation-modal-form" initialValues={{ keySize: 3072 }} onFinish={generateRsaPrivateKey}>
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入记录名称' }]}>
             <Input placeholder="例如：支付回调签名私钥" />
@@ -22738,9 +22666,12 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   const [aiVisited, setAiVisited] = useState(false)
   const [terminalVisited, setTerminalVisited] = useState(false)
   const lastProjectRoute = useRef<ProjectRoute>()
-  const lastAiRoute = useRef<Extract<AppRoute, {scope:'global'}>>(globalPage('ai'))
+  const [legacyAssistantProject, setLegacyAssistantProject] = useState<string>()
+  const [legacyAssistantFromDashboard, setLegacyAssistantFromDashboard] = useState(false)
+  const lastAiRoute = useRef<Extract<AppRoute, {scope:'global'}>>(globalPage('ai', 'codex-projects'))
   if (route.scope === 'project') lastProjectRoute.current = route
-  if (route.scope === 'global' && route.area === 'ai' && route.page !== 'assistant') lastAiRoute.current = route
+  const aiWorkspaceVisible = route.scope === 'global' && route.area === 'ai' && ['codex-projects', 'activity', 'directories'].includes(route.page)
+  if (aiWorkspaceVisible) lastAiRoute.current = route
   function setActiveKey(key: AppActiveKey): void {
     if (key === 'terminal' && terminalDetached) {
       void presentTerminal()
@@ -22754,7 +22685,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   }
   function changeLayout(modern: boolean): void { try{localStorage.setItem(workspaceLayoutKey, modern ? 'hierarchical' : 'legacy')}catch{message.warning('无法保存布局偏好，本窗口切换仍然生效')}setModernLayout(modern) }
   useEffect(() => {
-    if (route.scope === 'global' && route.area === 'ai') setAiVisited(true)
+    if (aiWorkspaceVisible) setAiVisited(true)
     if (route.scope === 'project' && !loadingWorkspace && !projects.some(project => project.id === route.projectId)) { message.warning('项目不存在，已返回项目列表'); navigation.go(globalPage('projects')) }
     if(route.scope==='global'&&route.projectFilter&&!loadingWorkspace&&!projects.some(project=>project.id===route.projectFilter)){message.warning('筛选项目已失效，已返回全部项目');navigation.go({...route,projectFilter:undefined,entityId:undefined})}
     if (route.scope === 'global' && route.area === 'ai' && ['activity', 'directories'].includes(route.page) && route.projectFilter && !aiShowArchivedProjects && projects.some((project) => project.id === route.projectFilter && project.archivedAt)) navigation.go({ ...route, projectFilter: undefined, entityId: undefined })
@@ -22812,11 +22743,8 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   const [projectGitTaskDrawerOpen, setProjectGitTaskDrawerOpen] = useState(false)
   const openDirectoryLogs = useCallback(() => setProjectGitTaskDrawerOpen(true), [])
   const [deploymentRefreshActive, setDeploymentRefreshActive] = useState(false)
-  const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>({
-    status: 'idle',
-    currentVersion: ''
-  })
-  const [appUpdateActionBusy, setAppUpdateActionBusy] = useState(false)
+  const updates = useAppUpdates()
+  const appUpdateState = updates.state
   const [appRuntimeInfo, setAppRuntimeInfo] = useState<AppRuntimeInfo | null>(null)
   const [quickBuildState, setQuickBuildState] = useState<QuickBuildState>(() => createInitialQuickBuildState())
   const [quickBuildDetailsOpen, setQuickBuildDetailsOpen] = useState(false)
@@ -22966,30 +22894,6 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
 
     return () => {
       mounted = false
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!window.forgeDesk) {
-      return undefined
-    }
-
-    let mounted = true
-
-    window.forgeDesk
-      .getAppUpdateState()
-      .then((state) => {
-        if (mounted) {
-          setAppUpdateState(state)
-        }
-      })
-      .catch((error) => message.error(getErrorMessage(error)))
-
-    const unsubscribe = window.forgeDesk.onAppUpdateState((state) => setAppUpdateState(state))
-
-    return () => {
-      mounted = false
-      unsubscribe()
     }
   }, [])
 
@@ -23199,6 +23103,11 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       return
     }
 
+    if (key === 'ai-chat') {
+      setLegacyAssistantProject(undefined)
+      setLegacyAssistantFromDashboard(false)
+    }
+
     if (key === 'settings') {
       if (activeKey !== 'settings') {
         setSettingsBackKey(activeKey)
@@ -23232,10 +23141,10 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     setChromePreferences(writeStoredAppChromePreferences(nextPreferences))
   }
 
-  function openCodex(sessionId?: string): void {
+  function openCodex(sessionId?: string, projectFilter?: string): void {
     codexWorkspaceRequestIdRef.current += 1
     setCodexWorkspaceTarget({ id: codexWorkspaceRequestIdRef.current, tab: 'projects', focusSessionId: sessionId })
-    if (modernLayout) navigation.go({ ...globalPage('ai', 'codex-projects'), entityId: sessionId })
+    if (modernLayout) navigation.go({ ...globalPage('ai', 'codex-projects'), entityId: sessionId, projectFilter })
     else setActiveKey('ai-tools')
   }
 
@@ -23278,53 +23187,6 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
 
   function openGlobalTerminalRequest(request: Omit<TerminalOpenRequest, 'requestId'>): void {
     openTerminalRequest(request)
-  }
-
-  async function handleGlobalAppUpdateCheck(): Promise<void> {
-    if (!window.forgeDesk) {
-      message.warning('请在 ForgeDesk 桌面应用中检查更新')
-      return
-    }
-
-    setAppUpdateActionBusy(true)
-
-    try {
-      const state = await window.forgeDesk.checkAppUpdate()
-      setAppUpdateState(state)
-      if (state.status === 'error') {
-        message.error(state.error || '更新检查失败')
-      }
-    } finally {
-      setAppUpdateActionBusy(false)
-    }
-  }
-
-  async function handleGlobalAppUpdateInstall(): Promise<void> {
-    if (!window.forgeDesk) {
-      message.warning('请在 ForgeDesk 桌面应用中安装更新')
-      return
-    }
-
-    setAppUpdateActionBusy(true)
-
-    try {
-      const state = await window.forgeDesk.installAppUpdate()
-      setAppUpdateState(state)
-      if (state.status === 'error') {
-        message.error(state.error || '新版还没有下载完成')
-      }
-    } finally {
-      setAppUpdateActionBusy(false)
-    }
-  }
-
-  async function handleGlobalOpenAppReleases(): Promise<void> {
-    if (!window.forgeDesk) {
-      message.warning('请在 ForgeDesk 桌面应用中打开发布页')
-      return
-    }
-
-    await window.forgeDesk.openAppReleases()
   }
 
   async function startQuickBuild(force = false): Promise<void> {
@@ -23529,6 +23391,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       quickBuildState={quickBuildState}
       quickBuildTooltip={quickBuildTooltip}
       versionLabel={appVersionLabel}
+      updates={updates}
       onQuickBuild={() => startQuickBuild().catch((error) => message.error(getErrorMessage(error, '快速构建启动失败')))}
       onInspectQuickBuild={() => setQuickBuildDetailsOpen(true)}
       onForceQuickBuild={() => void startQuickBuild(true).catch(error => message.error(getErrorMessage(error)))}
@@ -23569,15 +23432,6 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       chromePreferences={chromePreferences} onChromePreferencesChange={handleChromePreferencesChange} />}
   </Drawer> : null
   const quickBuildDrawer = <QuickBuildPanel open={quickBuildDetailsOpen} task={quickBuildState} onClose={() => setQuickBuildDetailsOpen(false)} onForce={() => void startQuickBuild(true).catch(error => message.error(getErrorMessage(error)))} onCancel={() => void window.forgeDesk.cancelQuickBuild().catch(error => message.error(getErrorMessage(error)))} onRestart={() => void restartQuickBuildApp(quickBuildState.cwd, quickBuildState.taskId).catch(() => undefined)} />
-  const appUpdateBanner = (
-    <AppUpdateBanner
-      state={appUpdateState}
-      busy={appUpdateActionBusy}
-      onInstall={() => void handleGlobalAppUpdateInstall()}
-      onOpenReleases={() => void handleGlobalOpenAppReleases()}
-    />
-  )
-
   if (!initializationLoading && initialization?.requiresProject) {
     return (
       <><InitializationWizard
@@ -23596,16 +23450,35 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     const currentProjectRoute = route.scope === 'project' ? route : lastProjectRoute.current
     const aiRoute = lastAiRoute.current
     const cursorView = aiRoute.page === 'activity' || aiRoute.page === 'directories'
-    const aiVisible = route.scope === 'global' && route.area === 'ai' && route.page !== 'assistant'
+    const aiVisible = aiWorkspaceVisible
     const backToTools = () => navigation.go(globalPage('toolbox'))
     function renderGlobalPage(): JSX.Element | null {
+      if (route.scope === 'global' && route.area === 'ai' && route.page === 'dashboard') {
+        return <AiDashboard projects={projects} projectFilter={route.projectFilter}
+          onOpenAlert={openCodexMonitor} onNavigate={next => {
+            if (next.scope === 'global' && next.area === 'ai' && next.page === 'codex-projects' && next.entityId) {
+              openCodex(next.entityId, next.projectFilter)
+            } else {
+              setCodexWorkspaceTarget(null)
+              navigation.go(next)
+            }
+          }} />
+      }
+      if (route.scope === 'global' && route.area === 'ai' && route.page === 'services') {
+        return <AiServicesPanel onOpenSettings={() => openSettingsModule('ai')} />
+      }
+      if (route.scope === 'global' && route.area === 'ai' && route.page === 'codex-tasks') {
+        return <AiChatPanel initialTaskId={route.entityId} usesCustomTitleBar={false}
+          onBack={() => navigation.go({ ...globalPage('ai', 'codex-projects'), projectFilter: route.projectFilter })}
+          onOpenAiSettings={() => navigation.go(globalPage('settings', 'ai-accounts'))} />
+      }
       if (route.scope !== 'global' || route.area === 'projects' || route.area === 'ai' && route.page !== 'assistant') return null
       if (route.area === 'workbench') return <ProgressOverview onNavigate={navigation.go} onCreateProject={() => setCreatingProject(true)} />
       if (route.area === 'tasks') return <TaskListPanel embedded scope={route.taskScope}
         onScopeChange={taskScope => navigation.go({ ...route, taskScope, entityId: undefined })}
         entityId={route.entityId} onSelectTask={entityId => navigation.go({ ...route, entityId })}
         onOpenProject={id => navigation.go(projectPage(id, 'tasks'))} />
-      if (route.area === 'ai') return <AiChatPanel usesCustomTitleBar={false} onBack={navigation.back} onOpenAiSettings={()=>openSettingsModule('ai')} />
+      if (route.area === 'ai') return <WorkAssistantPanel key={route.projectFilter} projects={projects} projectFilter={route.projectFilter} onNavigate={navigation.go} />
       if (route.area === 'monitoring') return <MonitoringWorkspace projects={projects} route={route} onNavigate={navigation.go} />
       if (route.area === 'resources') {
         if (route.page === 'services') return <GlobalServiceCenterPanel onSystemLog={appendSystemLog} onDeploymentRefreshActiveChange={setDeploymentRefreshActive} onOpenSystemLog={()=>setSystemLogDrawerOpen(true)} />
@@ -23652,7 +23525,7 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
       </WorkspaceTerminalPanel>
     )
     return <div className="workspace-production-root">
-      <WorkspaceShell route={route} projects={projects} onNavigate={navigation.go} onOpenProject={navigation.openProject} onOpenTerminal={openContextTerminal} onBack={navigation.back} onForward={navigation.forward} canBack={navigation.canBack} canForward={navigation.canForward} projectWindow={!!projectWindowId} terminal={terminal} macWindowControls={usesCustomTitleBar} banner={appUpdateBanner} chromeControls={<>
+      <WorkspaceShell route={route} projects={projects} onNavigate={navigation.go} onOpenProject={navigation.openProject} onOpenTerminal={openContextTerminal} onBack={navigation.back} onForward={navigation.forward} canBack={navigation.canBack} canForward={navigation.canForward} projectWindow={!!projectWindowId} terminal={terminal} macWindowControls={usesCustomTitleBar} chromeControls={<>
         {chromePreferences.codexStatus === 'top' ? <CodexStatusControl placement="top" onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} /> : null}
       </>}>
         {loadingWorkspace ? <Spin/> : <>
@@ -23661,27 +23534,30 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
           {renderGlobalPage()}
           {aiVisited || aiVisible ? <div hidden={!aiVisible}>
             <div className="workspace-page-heading">
-              <Typography.Title level={2}>AI 工作台</Typography.Title>
+              <Typography.Title level={2}>{cursorView ? 'Cursor' : 'Codex'}</Typography.Title>
               <Space wrap>
                 <Select aria-label="关联的 ForgeDesk 项目" allowClear placeholder="全部项目" value={aiRoute.projectFilter}
                   style={{ minWidth: 180 }} options={projects.filter(project => !cursorView || aiShowArchivedProjects || !project.archivedAt).map(project => ({
                     value: project.id, label: project.archivedAt ? `${project.name}（已归档）` : project.name
                   }))} onChange={projectFilter => navigation.go({ ...aiRoute, projectFilter, entityId: undefined })} />
                 {cursorView ? <Checkbox checked={aiShowArchivedProjects} onChange={event => setAiShowArchivedProjects(event.target.checked)}>显示已归档项目</Checkbox> : null}
-                <Button onClick={() => navigation.go(globalPage('settings', 'ai-accounts'))}>账号与额度</Button>
-                <Button onClick={() => navigation.go(globalPage('ai', 'assistant'))}>AI 助手</Button>
+                {!cursorView && <>
+                  <Button onClick={() => navigation.go({ ...globalPage('ai', 'codex-tasks'), projectFilter: aiRoute.projectFilter })}>编程对话记录</Button>
+                  <Button onClick={() => navigation.go(globalPage('settings', 'ai-accounts'))}>账号与额度</Button>
+                </>}
                 {navigation.origin ? <Button onClick={navigation.returnToOrigin}>返回来源</Button> : null}
               </Space>
             </div>
             <div hidden={cursorView}>
               <CodexWorkspacePanel visible={aiVisible && !cursorView} projectFilter={aiRoute.projectFilter}
-                focusSessionId={aiRoute.entityId || codexWorkspaceTarget?.focusSessionId}
+                focusSessionId={cursorView ? undefined : aiRoute.entityId || codexWorkspaceTarget?.focusSessionId}
                 focusAlert={codexWorkspaceTarget?.focusAlert?.providerId === 'cursor' ? undefined : codexWorkspaceTarget?.focusAlert}
                 focusRequestId={codexWorkspaceTarget?.id} onOpenForgeProject={navigation.openProject}
                 onOpenDirectoryTerminal={cwd => openTerminalRequest({ cwd, title: cwd.split('/').pop(), reuseKey: `ai:${cwd}` })} />
             </div>
             {cursorView ? <CursorWorkspacePanel visible={aiVisible} view={aiRoute.page === 'activity' ? 'activity' : 'directories'}
-              projectFilter={aiRoute.projectFilter} showArchivedProjects={aiShowArchivedProjects}
+              onViewChange={page => navigation.go({ ...aiRoute, page, entityId: undefined })}
+              projectFilter={aiRoute.projectFilter} focusDirectoryKey={aiRoute.entityId} showArchivedProjects={aiShowArchivedProjects}
               focusAlert={codexWorkspaceTarget?.focusAlert?.providerId === 'cursor' ? codexWorkspaceTarget.focusAlert : undefined}
               focusRequestId={codexWorkspaceTarget?.id} onOpenForgeProject={navigation.openProject}
               onOpenDirectoryTerminal={cwd => openTerminalRequest({ cwd, title: cwd.split('/').pop(), reuseKey: `ai:${cwd}` })} /> : null}
@@ -23698,13 +23574,19 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     return (
       <>
         <AppTitleBar appMode={appMode} breadcrumbs={titlebarBreadcrumbs} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
-        {appUpdateBanner}
         {appChromeControlsFallback}
-        <AiChatPanel
-          usesCustomTitleBar={usesCustomTitleBar}
-          onBack={() => setActiveKey('overview')}
-          onOpenAiSettings={() => openSettingsModule('ai')}
-        />
+        <div className="wa-legacy" style={{ paddingTop: usesCustomTitleBar ? 'calc(var(--app-titlebar-height) + 16px)' : 16 }}>
+          <WorkAssistantPanel projects={projects} projectFilter={legacyAssistantProject}
+            onBack={() => setActiveKey(legacyAssistantFromDashboard ? 'ai-tools' : 'overview')}
+            onNavigate={next => {
+              if (next.scope === 'project') return openForgeProjectFromCodex(next.projectId)
+              if (next.area === 'ai') {
+                const tab = next.page === 'codex-projects' ? 'projects' : next.page === 'activity' ? 'activity' : next.page === 'services' ? 'services' : 'dashboard'
+                setCodexWorkspaceTarget({ id: ++codexWorkspaceRequestIdRef.current, tab, projectFilter: next.projectFilter })
+                setActiveKey('ai-tools')
+              } else if (next.area === 'monitoring' || next.area === 'tasks' || next.area === 'projects') setActiveKey(next.area)
+            }} />
+        </div>
         {systemLogDrawer}
         {configurationDrawer}{quickBuildDrawer}
         {projectGitTaskDrawer}
@@ -23717,7 +23599,6 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
     return (
       <>
         <AppTitleBar appMode={appMode} breadcrumbs={titlebarBreadcrumbs} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
-        {appUpdateBanner}
         {appChromeControlsFallback}
         <Layout className={`terminal-mode-shell${usesCustomTitleBar ? ' terminal-mode-shell-with-titlebar' : ''}`}>
           <div className="terminal-mode-header">
@@ -23813,7 +23694,6 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
   return (
     <>
       <AppTitleBar appMode={appMode} breadcrumbs={titlebarBreadcrumbs} onAppModeChange={handleAppModeChange} onOpenCodex={openCodex} onOpenCodexMonitor={openCodexMonitor} onOpenForgeProject={openForgeProjectFromCodex} showAppModeSwitcher={chromePreferences.appModeSwitcher === 'top'} showCodexStatus={chromePreferences.codexStatus === 'top'} />
-      {appUpdateBanner}
       <Layout className={`app-shell${usesCustomTitleBar ? ' app-shell-with-titlebar' : ''}${isSimpleMode ? ' app-shell-simple' : ''}`}>
         {appChromeControlsFallback}
         <Layout.Sider
@@ -23935,6 +23815,8 @@ function App({ themePreference, resolvedTheme, onThemePreferenceChange }: AppPro
             )}
             {!loadingWorkspace && activeKey === 'ai-tools' && (
               <AiToolsPanel
+                onOpenAssistant={id => { setLegacyAssistantProject(id); setLegacyAssistantFromDashboard(true); setActiveKey('ai-chat') }}
+                onOpenAiSettings={() => openSettingsModule('ai')}
                 codexWorkspaceTarget={codexWorkspaceTarget}
                 onOpenDirectoryTerminal={cwd => openTerminalRequest({ cwd, title: cwd.split('/').pop(), reuseKey: `ai:${cwd}` })}
                 onOpenForgeProject={openForgeProjectFromCodex}

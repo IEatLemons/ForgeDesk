@@ -6,7 +6,7 @@ type RsaPrivateKeyStatement = {
   run: (...params: any[]) => unknown
 }
 
-type RsaPrivateKeyDatabase = {
+export type RsaPrivateKeyDatabase = {
   exec: (sql: string) => unknown
   prepare: (sql: string) => RsaPrivateKeyStatement
 }
@@ -60,7 +60,7 @@ function normalizeOptionalText(value: string | undefined): string {
   return value?.trim() ?? ''
 }
 
-function normalizeKeySize(value: number | undefined): RsaPrivateKeySize {
+export function normalizeKeySize(value: number | undefined): RsaPrivateKeySize {
   const keySize = value ?? 2048
 
   if (keySize !== 2048 && keySize !== 3072 && keySize !== 4096) {
@@ -88,7 +88,7 @@ function mapRsaPrivateKeyRow(row: Record<string, unknown>): RsaPrivateKeyRecord 
   }
 }
 
-function getRsaPrivateKeyRecord(db: RsaPrivateKeyDatabase, id: string): RsaPrivateKeyRecord | null {
+export function getRsaPrivateKeyRecord(db: RsaPrivateKeyDatabase, id: string): RsaPrivateKeyRecord | null {
   const row = db.prepare('SELECT * FROM rsa_private_keys WHERE id = ?').get(id) as Record<string, unknown> | undefined
   return row ? mapRsaPrivateKeyRow(row) : null
 }
@@ -141,18 +141,27 @@ export function createRsaPrivateKeyRecord(db: RsaPrivateKeyDatabase, input: RsaP
   const notes = normalizeOptionalText(input.notes)
   const keySize = normalizeKeySize(input.keySize)
   const privateKeyPem = generatePrivateKeyPem(keySize)
-  const fingerprint = createRsaPrivateKeyFingerprint(privateKeyPem)
-  const id = createRsaPrivateKeyId()
   const now = nowIso()
+  const fingerprint = createRsaPrivateKeyFingerprint(privateKeyPem)
+  const id = insertRsaPrivateKeyRecord(db, { name, notes, keySize, privateKeyPem, fingerprint, createdAt: now, updatedAt: now })
+  return getRsaPrivateKeyRecord(db, id) as RsaPrivateKeyRecord
+}
+
+export function insertRsaPrivateKeyRecord(
+  db: RsaPrivateKeyDatabase,
+  record: Pick<RsaPrivateKeyRecord, 'name' | 'notes' | 'keySize' | 'privateKeyPem' | 'fingerprint' | 'createdAt' | 'updatedAt'>
+): string {
+  const { name, notes, keySize, privateKeyPem, fingerprint, createdAt, updatedAt } = record
+  const id = createRsaPrivateKeyId()
 
   db.prepare(
     `
     INSERT INTO rsa_private_keys (id, name, notes, key_size, private_key_pem, fingerprint, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `
-  ).run(id, name, notes, keySize, privateKeyPem, fingerprint, now, now)
+  ).run(id, name, notes, keySize, privateKeyPem, fingerprint, createdAt, updatedAt)
 
-  return getRsaPrivateKeyRecord(db, id) as RsaPrivateKeyRecord
+  return id
 }
 
 export function updateRsaPrivateKeyRecord(db: RsaPrivateKeyDatabase, input: RsaPrivateKeyUpdateInput): RsaPrivateKeyRecord {

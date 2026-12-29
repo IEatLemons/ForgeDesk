@@ -24,7 +24,6 @@ import {
   DownloadOutlined,
   LinkOutlined,
   PlayCircleOutlined,
-  PlusOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SwapOutlined,
@@ -32,8 +31,13 @@ import {
 } from '@ant-design/icons'
 import { useEffect, useMemo, useState } from 'react'
 import type { CodexUncommittedAlert } from './data'
+import type { AppRoute } from './workspace-navigation'
+import { useForgeDeskStore } from './store'
+import { AiDashboard } from './ai-dashboard'
+import { AiChatPanel } from './ai-chat-panel'
 import { CockpitImportDialog } from './cockpit-import-dialog'
 import { CodexApiSettingsCard } from './codex-api-settings-card'
+import { AiServicesPanel } from './ai-services-panel'
 import { CodexWorkspacePanel } from './codex-workspace-panel'
 import { CursorWorkspacePanel } from './cursor-workspace-panel'
 import { getErrorMessage } from './error-messages'
@@ -42,12 +46,27 @@ export type CodexWorkspaceTarget = {
   id: number
   focusAlert?: CodexUncommittedAlert | null
   focusSessionId?: string
-  tab?: 'accounts' | 'projects' | 'cursor'
+  tab?: 'accounts' | 'projects' | 'cursor' | 'services' | 'activity' | 'dashboard'
+  projectFilter?: string
+}
+
+type AiToolsLocation = {
+  page: 'dashboard' | 'services' | 'accounts' | 'projects' | 'cursor' | 'activity' | 'codex-tasks'
+  taskId?: string
+  projectFilter?: string
+  directoryKey?: string
+  target?: CodexWorkspaceTarget
+}
+
+function workspaceLocation(target: CodexWorkspaceTarget): AiToolsLocation {
+  return { page: target.focusAlert?.providerId === 'cursor' ? 'cursor' : target.tab ?? 'projects', target, projectFilter: target.projectFilter }
 }
 
 type AiToolsPanelProps = {
   view?: 'accounts'
   embedded?: boolean
+  onOpenAiSettings?: () => void
+  onOpenAssistant?: (id?: string) => void
   onAiSettingsChanged?: () => void | Promise<unknown>
   projectId: string | null
   projectPath: string
@@ -160,7 +179,7 @@ function AccountUsageSummary({ quota, compact = false }: { quota: QuotaSnapshot 
   )
 }
 
-export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWorkspaceTarget, onCodexWorkspaceTargetHandled, view, embedded, onAiSettingsChanged, onOpenDirectoryTerminal, onOpenForgeProject }: AiToolsPanelProps): JSX.Element {
+export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWorkspaceTarget, onCodexWorkspaceTargetHandled, view, embedded, onOpenAiSettings, onOpenAssistant, onAiSettingsChanged, onOpenDirectoryTerminal, onOpenForgeProject }: AiToolsPanelProps): JSX.Element {
   const [provider, setProvider] = useState<AiProviderRuntimeSnapshot | null>(null)
   const [accounts, setAccounts] = useState<CodexAccountRegistryView | null>(null)
   const [apiService, setApiService] = useState<CodexApiServiceView | null>(null)
@@ -178,9 +197,10 @@ export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWork
   const [planFilter, setPlanFilter] = useState('all')
   const [importName, setImportName] = useState('')
   const [importPath, setImportPath] = useState('')
-  const [codexDetailsOpen, setCodexDetailsOpen] = useState(false)
-  const [codexTab, setCodexTab] = useState<'accounts' | 'projects' | 'cursor'>('projects')
-  const [activeCodexTarget, setActiveCodexTarget] = useState<CodexWorkspaceTarget | null>(null)
+  const projects = useForgeDeskStore(state => state.projects)
+  const [location, setLocation] = useState<AiToolsLocation>(() => codexWorkspaceTarget ? workspaceLocation(codexWorkspaceTarget) : { page: 'dashboard' })
+  const page = view ?? location.page
+  const activeCodexTarget = location.target
 
   const activeAccount = useMemo(
     () => accounts?.accounts.find((account) => account.active) ?? null,
@@ -248,31 +268,65 @@ export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWork
   }
 
   useEffect(() => {
-    void refreshAll()
-  }, [projectId])
+    if (page === 'accounts') void refreshAll()
+  }, [projectId, page])
 
-  useEffect(() => window.forgeDesk?.onCodexConfigurationChanged(() => {
-    void Promise.allSettled([refreshAccounts(false, false), refreshApiService()])
-  }), [])
+  useEffect(() => {
+    if (page !== 'accounts') return
+    return window.forgeDesk?.onCodexConfigurationChanged(() => {
+      void Promise.allSettled([refreshAccounts(false, false), refreshApiService()])
+    })
+  }, [page])
 
   useEffect(() => {
     if (!codexWorkspaceTarget) return
-    setCodexDetailsOpen(true)
-    setCodexTab(codexWorkspaceTarget.tab ?? 'projects')
-    setActiveCodexTarget(codexWorkspaceTarget)
+    setLocation(workspaceLocation(codexWorkspaceTarget))
     onCodexWorkspaceTargetHandled?.()
   }, [codexWorkspaceTarget, onCodexWorkspaceTargetHandled])
 
-  function openCodexWorkspace(tab: 'accounts' | 'projects' | 'cursor' = 'projects'): void {
-    setCodexDetailsOpen(true)
-    setCodexTab(tab)
+  function navigateDashboard(route: AppRoute): void {
+    if (route.scope !== 'global') return
+    if (route.area === 'settings' && route.page === 'ai-accounts') {
+      setLocation({ page: 'accounts' })
+      return
+    }
+    if (route.area !== 'ai') return
+    switch (route.page) {
+      case 'dashboard':
+        setLocation({ page: 'dashboard', projectFilter: route.projectFilter })
+        break
+      case 'codex-projects':
+        setLocation({ page: 'projects', projectFilter: route.projectFilter, target: { id: Date.now(), focusSessionId: route.entityId } })
+        break
+      case 'activity':
+      case 'directories':
+        setLocation({ page: route.page === 'activity' ? 'activity' : 'cursor', projectFilter: route.projectFilter, directoryKey: route.entityId })
+        break
+      case 'services':
+        setLocation({ page: 'services' })
+        break
+      case 'assistant':
+        onOpenAssistant?.(route.projectFilter)
+        break
+      case 'codex-tasks':
+        setLocation({ page: 'codex-tasks', taskId: route.entityId, projectFilter: route.projectFilter })
+        break
+    }
+  }
+
+  function openDashboardAlert(alert: CodexUncommittedAlert): void {
+    setLocation(workspaceLocation({ id: Date.now(), focusAlert: alert }))
+  }
+
+  function backToDashboard(): void {
+    setLocation({ page: 'dashboard' })
   }
 
   function renderCodexTabs(): JSX.Element {
     return <Space.Compact>
-      <Button type={codexTab === 'projects' ? 'primary' : 'default'} onClick={() => setCodexTab('projects')}>Codex 项目</Button>
-      <Button type={codexTab === 'cursor' ? 'primary' : 'default'} onClick={() => setCodexTab('cursor')}>Cursor 工作目录</Button>
-      <Button type={codexTab === 'accounts' ? 'primary' : 'default'} onClick={() => setCodexTab('accounts')}>账户与设置</Button>
+      <Button type={page === 'projects' ? 'primary' : 'default'} onClick={() => setLocation({ page: 'projects', projectFilter: location.projectFilter })}>Codex</Button>
+      <Button type={page === 'activity' || page === 'cursor' ? 'primary' : 'default'} onClick={() => setLocation({ page: 'activity', projectFilter: location.projectFilter })}>Cursor</Button>
+      <Button type={page === 'accounts' ? 'primary' : 'default'} onClick={() => setLocation({ page: 'accounts' })}>账户与设置</Button>
     </Space.Compact>
   }
 
@@ -430,86 +484,56 @@ export function AiToolsPanel({ projectId, projectPath, onOpenTerminal, codexWork
     }
   }
 
-  if (loading) {
-    return <div className="loading-panel"><Spin /></div>
+  if (page === 'dashboard') {
+    return <AiDashboard projects={projects} projectFilter={location.projectFilter} onNavigate={navigateDashboard} onOpenAlert={openDashboardAlert} />
   }
 
-  if (!codexDetailsOpen && !view) {
-    return (
-      <section className="workspace-section ai-tools-shell">
-        <div className="workspace-section-header">
-          <div>
-            <Typography.Title level={2}>AI 工具</Typography.Title>
-            <Typography.Paragraph type="secondary">选择一个 AI 工具查看详情。未来可以在这里继续接入 Cursor、本地模型或其他 CLI。</Typography.Paragraph>
-          </div>
-          <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refreshAll(true)}>刷新状态</Button>
-        </div>
-
-        <div className="ai-provider-catalog-grid">
-          <Card className="ai-provider-catalog-card" hoverable onClick={() => openCodexWorkspace()}>
-            <div className="ai-provider-catalog-leading">
-              <div className="ai-provider-icon"><SafetyCertificateOutlined /></div>
-              <div>
-                <Space wrap>
-                  <Typography.Title level={3} style={{ margin: 0 }}>Codex</Typography.Title>
-                  <Tag color={provider?.installed ? 'green' : 'default'}>{provider?.installed ? '已安装' : '未安装'}</Tag>
-                  {provider?.authenticated ? <Tag color="blue">已登录</Tag> : <Tag>登录状态未知</Tag>}
-                </Space>
-                <Typography.Paragraph type="secondary">{provider?.message || '正在检测本机 Codex 环境。'}</Typography.Paragraph>
-                <Space wrap size={16}>
-                  <Typography.Text type="secondary">版本：{provider?.version || '未读取'}</Typography.Text>
-                  <Typography.Text type="secondary">当前账户：{activeAccount?.name || '未设置'}</Typography.Text>
-                  <Typography.Text type="secondary">API：{apiService?.running ? '运行中' : '未运行'}</Typography.Text>
-                </Space>
-              </div>
-            </div>
-            <Button type="primary" onClick={(event) => { event.stopPropagation(); openCodexWorkspace() }}>
-              查看 Codex 详情
-            </Button>
-          </Card>
-
-          <Card className="ai-provider-catalog-card ai-provider-catalog-card-placeholder">
-            <div className="ai-provider-catalog-leading">
-              <div className="ai-provider-icon muted"><PlusOutlined /></div>
-              <div>
-                <Typography.Title level={3} style={{ margin: 0 }}>更多 AI 工具</Typography.Title>
-                <Typography.Paragraph type="secondary">未来可接入 Cursor、其他 CLI 或本地模型，使用同一套项目绑定和运行状态流程。</Typography.Paragraph>
-              </div>
-            </div>
-            <Tag>即将支持</Tag>
-          </Card>
-        </div>
-      </section>
-    )
+  if (page === 'services') {
+    return <section className="workspace-section ai-tools-shell">
+      <div><Button icon={<ArrowLeftOutlined />} onClick={backToDashboard}>返回 AI 工作台</Button></div>
+      <AiServicesPanel onOpenSettings={onOpenAiSettings ?? (() => message.info('请从设置中打开模型配置'))} />
+    </section>
   }
 
-  if (codexTab !== 'accounts' && !view) {
+  if (page === 'codex-tasks') {
+    return <AiChatPanel initialTaskId={location.taskId} usesCustomTitleBar={false}
+      onBack={() => setLocation({ page: 'projects', projectFilter: location.projectFilter })}
+      onOpenAiSettings={() => setLocation({ page: 'accounts' })} />
+  }
+
+  if (page !== 'accounts') {
     return (
       <section className="workspace-section ai-tools-shell ai-codex-workspace-shell">
         <div className="workspace-section-header">
           <div>
-            <Button type="link" icon={<ArrowLeftOutlined />} onClick={() => setCodexDetailsOpen(false)}>返回 AI 工具</Button>
-            <Typography.Title level={2}>{codexTab === 'cursor' ? 'Cursor' : 'Codex'}</Typography.Title>
-            <div className="ai-codex-tabs">{renderCodexTabs()}</div>
+            <Button type="link" icon={<ArrowLeftOutlined />} onClick={backToDashboard}>返回 AI 工作台</Button>
+            <Typography.Title level={2}>{page === 'projects' ? 'Codex' : 'Cursor'}</Typography.Title>
+            <div className="ai-codex-tabs">{renderCodexTabs()}
+              {page === 'projects' && <Button onClick={() => setLocation({ page: 'codex-tasks', projectFilter: location.projectFilter })}>编程对话记录</Button>}
+            </div>
           </div>
-          <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refreshAll(true)}>刷新状态</Button>
         </div>
-        {codexTab === 'cursor'
-          ? <CursorWorkspacePanel view="directories" focusAlert={activeCodexTarget?.focusAlert?.providerId === 'cursor' ? activeCodexTarget.focusAlert : undefined}
-              focusRequestId={activeCodexTarget?.id} onOpenDirectoryTerminal={onOpenDirectoryTerminal} onOpenForgeProject={onOpenForgeProject} />
-          : <CodexWorkspacePanel focusAlert={activeCodexTarget?.focusAlert?.providerId === 'cursor' ? undefined : activeCodexTarget?.focusAlert}
+        {page === 'projects'
+          ? <CodexWorkspacePanel projectFilter={location.projectFilter} focusAlert={activeCodexTarget?.focusAlert}
               focusSessionId={activeCodexTarget?.focusSessionId} focusRequestId={activeCodexTarget?.id}
+              onOpenDirectoryTerminal={onOpenDirectoryTerminal} onOpenForgeProject={onOpenForgeProject} />
+          : <CursorWorkspacePanel view={page === 'activity' ? 'activity' : 'directories'} projectFilter={location.projectFilter} focusDirectoryKey={location.directoryKey}
+              onViewChange={next => setLocation({ page: next === 'activity' ? 'activity' : 'cursor', projectFilter: location.projectFilter })}
+              focusAlert={activeCodexTarget?.focusAlert} focusRequestId={activeCodexTarget?.id}
               onOpenDirectoryTerminal={onOpenDirectoryTerminal} onOpenForgeProject={onOpenForgeProject} />}
-
       </section>
     )
+  }
+
+  if (loading) {
+    return <div className="loading-panel"><Spin /></div>
   }
 
   return (
     <section className="workspace-section ai-tools-shell">
       {!embedded ? <div className="workspace-section-header">
         <div>
-          {!view ? <Button type="link" icon={<ArrowLeftOutlined />} onClick={() => setCodexDetailsOpen(false)}>返回 AI 工具</Button> : null}
+          {!view ? <Button type="link" icon={<ArrowLeftOutlined />} onClick={backToDashboard}>返回 AI 工作台</Button> : null}
           <Typography.Title level={2}>Codex</Typography.Title>
           <Typography.Paragraph type="secondary">账户、配额与本机 API 服务集中在账户管理区，软件状态提供快捷入口，项目绑定位于底部。</Typography.Paragraph>
           {!view ? <div className="ai-codex-tabs">{renderCodexTabs()}</div> : null}

@@ -29,6 +29,14 @@ It organizes work around projects first, then repositories, people, environments
 
 Railway Native OAuth 注册、回调配置和 Token 兼容说明见 [Railway 对接指南](docs/railway-integration.md)。
 
+## 迁移 RSA 私钥
+
+1. 在原设备打开“工具箱 → RSA 私钥”，选择“导出全部”，设置密码并保存 `.fdrsa` 加密备份。
+2. 将备份文件传到新设备，在同一页面选择“导入私钥 → ForgeDesk 备份”，选择文件并输入密码。请将密码与备份分开保管。
+3. 核对两台设备上的指纹。备份保留名称、备注和时间，重复导入会按指纹跳过已有记录，保留本机修改。
+
+单条记录也可导出为加密备份或加密的 PKCS#8 PEM。PEM 只包含私钥。旧版 ForgeDesk 可通过“复制私钥”取得 PEM，再在新版选择“导入私钥 → 粘贴 PEM”。支持 2048、3072 和 4096 位 RSA 私钥（PKCS#1 或 PKCS#8）。导入后私钥和本机生成的记录一样保存在本地数据库中。
+
 ## 系统清理
 
 打开后默认进入“磁盘目录占用”：列出系统盘、外接盘及已挂载卷，可从任意磁盘根目录逐层进入子目录，使用面包屑、上一级、路径输入或目录选择器导航。当前层先显示完整目录列表，再在后台累计每项的占用空间和文件逻辑大小，支持排序、筛选、停止统计和强制刷新；包含隐藏目录及应用包内部，不需要 AI 或文件大小阈值。跨卷目录单独进入查看，符号链接不跟随，权限不足的位置明确显示部分统计。完成的子目录结果缓存 60 秒。可从当前目录切到“AI 清理”继续分析。
@@ -56,7 +64,7 @@ npm run dev
 
 - macOS（Intel 与 Apple Silicon）：`ForgeDesk-<version>-universal.dmg`，打开后把 `ForgeDesk.app` 拖入“应用程序”目录。
 - Windows x64：`ForgeDesk-<version>-x64.exe`，运行 NSIS 安装程序。
-- Linux x64：`ForgeDesk-<version>-x64.AppImage`，赋予执行权限后运行：`chmod +x ForgeDesk-*.AppImage`。
+- Linux x64 下载 `ForgeDesk-<version>-x86_64.AppImage`，执行 `chmod +x ForgeDesk-*.AppImage` 后运行。
 
 ### macOS 提示“应用已损坏，无法打开”？
 
@@ -80,11 +88,15 @@ npm run dev
 
 ### 应用自动更新
 
-已安装的 ForgeDesk 会在启动后自动检查 GitHub Releases，并每小时轮询一次。macOS、Windows 和 Linux AppImage 版本都会下载对应系统的更新包；下载完成后在应用内提示“重启安装”。开发模式不会连接更新源；请使用打包后的应用测试更新流程。
+安装版和新生成的本机快速构建版会在启动 5 秒后检查 [GitHub Releases](https://github.com/IEatLemons/ForgeDesk/releases)，之后每小时检查一次。发现更高版本时自动在后台下载。点击底部版本号或进入「设置 → 数据与维护 → 应用更新」，可查看更新内容、下载进度和安装操作。选择「稍后提醒」会隐藏该版本的提示 1 小时。下载中或等待安装时不会重复下载。
+
+- macOS 使用临时签名。ForgeDesk 按 `latest-mac.yml` 校验 DMG 大小和 SHA-512，在点击「打开安装包」时再次校验。打开后退出 ForgeDesk，把新版拖到「应用程序」并替换旧版。应用不会自行退出或覆盖安装。
+- Windows 安装版和 Linux AppImage 下载完成后可点击「重启安装」。
+- 旧的快速构建包缺少更新源，需要先换成带更新源的构建。快速构建只生成本机应用，不会发布到 GitHub。开发模式默认不联网检查。
 
 正式发版使用稳定语义化版本（例如 `1.2.3`）和标签 `v1.2.3`。GitHub Actions 会在三个系统完成构建及更新清单校验后，再公开 Release；该 Release 会成为稳定客户端的更新来源。
 
-要验证完整的 GitHub Release → ForgeDesk 热更新链路，请使用预发布版本（例如 `1.2.4-beta.1`）和标签 `v1.2.4-beta.1`。工作流会创建 GitHub prerelease，且不会覆盖 GitHub 的 Latest Release。带预发布版本号的 ForgeDesk 会自动订阅预发布更新；稳定版始终只接收稳定更新。测试时，先安装 `1.2.4-beta.1`，再发布更高版本如 `1.2.4-beta.2`，即可在应用内看到下载进度与“重启安装”。
+要测试预发布更新，可先安装 `1.4.1-beta.1`，再用命令行发布更高版本，例如 `v1.4.1-beta.2`。工作流会创建 GitHub prerelease，保留原有 Latest Release。测试版可接收预发布更新，正式版只接收正式更新。相同版本或更低版本不会触发下载。
 
 发布新版本时，在 ForgeDesk 的“发布版本”页面选择 GitHub Releases，或在命令行更新并提交 `package.json` 的版本号后执行：
 
@@ -111,9 +123,21 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 The product document is stored at `docs/ForgeDesk 项目文档.pdf`.
 
+## 迁移后的服务与域名
+
+在「项目 → 运行 → 域名 → 验证与配置」中打开「域名监控」，选择「移除 → 仅移除本地配置」即可停止检查单个域名。可在「已移除域名」中恢复。只有「从 Vercel 移除」会请求解除线上域名绑定。
+
+如果整个服务已迁移，在服务详情中选择「解绑服务」。当前项目将停止检查该服务，并暂停使用它发布。可在「项目设置 → 运行配置 → 已解绑服务」中重新绑定，原有发布目标会保留。
+
+这两项本地操作都无需平台凭据，不修改线上服务或 DNS。同步不会自动恢复本地移除的配置。检查历史按原有的 30 天期限保留。删除平台连接会一并清除该连接下的本地记录。
+
 ## 监控
 
 桌面版主导航的「监控」与「项目」同级。默认进入「看板」，汇总已接入的项目和服务器。打开「服务器监控」可选择 SSH 主机，读取整机 CPU、内存、根分区和运行时长。打开「配置」可管理远程终端共用的 SSH 连接，以及 ForgeDesk 项目、环境、SSH 主机和 Compose 项目的监控绑定。修改部署环境会复用已有采样，切换采集来源会重新读取对应历史。解除绑定只移除 ForgeDesk 中的绑定和本地缓存，服务器的采集任务与原始记录继续保留。可以测试读取后再保存，也可以从项目「日志与监控」直达。页面显示最新采样、容器明细和 1 小时至 30 天的历史。较大的时间范围使用区间峰值展示 CPU 和内存。暂时连不上服务器时会显示上一次读取的缓存和采样时间。
+
+在「监控 → 配置」里选择自定义分组，用 `总组 > 项目`（分隔符两侧留空格）命名，例如 `Car > DU`。同一 ForgeDesk 项目和服务器的这些绑定会在看板、服务器监控和项目监控里按总组、项目、容器三级展开。点击容器可查看所属部署的详情。CPU、内存和磁盘按部署汇总，容器行仅显示容器自身的 CPU 和内存。普通组名、自动分组和独立显示保留原有行为。
+
+在看板、服务器监控或项目监控中，点击项目名旁的链接图标，选择对应部署并填写「访问域名」。只填域名时默认使用 HTTPS，也可以填完整的 HTTP 或 HTTPS 地址。保存后点击「访问」即可在系统默认浏览器打开。同一项目有多个地址时可直接点击对应地址。要更改或移除地址，请在「监控 → 配置 → 项目绑定」里编辑绑定。
 
 采集由部署主机上的现有任务执行。ForgeDesk 通过 SSH 调用固定的服务器读取器。对已有 JSONL 采集器的主机，由管理员将 `scripts/forgedesk-project-monitor.py` 安装为 root 所有的 `/usr/local/sbin/forgedesk-project-monitor`，权限为 `0755`。SSH 账号需可通过非交互 sudo 执行该读取器。每个 Compose 项目在 `/etc/forgedesk/project-monitor.d/<compose-project>.json` 登记一个稳定且唯一的 `source_id`（UUID），并将 `directory` 指向该项目在 `/var/log` 下的采集目录。该配置由管理员维护。
 

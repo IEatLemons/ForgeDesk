@@ -1134,6 +1134,7 @@ type ProjectServiceRecord = {
   updatedAt: string
   environments: ProjectServiceEnvironmentRecord[]
   domains: ProjectServiceDomainRecord[]
+  locallyRemovedDomains?: ProjectServiceDomainRecord[]
 }
 
 type ProjectServiceInput = {
@@ -1771,6 +1772,7 @@ type AiSettingsInput = {
 }
 
 type AiSettingsView = {
+  services?: Omit<import('../../shared/ai-services').AiServicePreferences, 'enabled'>
   enabled: boolean
   provider: 'openai-compatible' | 'openrouter' | 'codex-cli' | 'cursor-cli' | 'codex-local-api'
   baseUrl: string
@@ -2488,17 +2490,7 @@ type CodemagicArtifactPublicUrlInput = {
   expiresAt?: number
 }
 
-type AppUpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'not-available' | 'error'
-
-type AppUpdateState = {
-  status: AppUpdateStatus
-  currentVersion: string
-  availableVersion?: string
-  percent?: number
-  error?: string
-  releaseNotes?: string
-  lastCheckedAt?: string
-}
+type AppUpdateState = import('../../shared/app-update').AppUpdateState
 
 type PlaneSettingsInput = {
   apiBaseUrl?: string
@@ -3021,6 +3013,10 @@ interface Window {
     saveProjectService: (input: ProjectServiceInput) => Promise<ProjectServiceRecord>
     saveServiceExternalProjectAlias: (input: ServiceExternalProjectAliasInput) => Promise<ProjectServiceRecord[]>
     bindProjectService: (input: { projectId: string; serviceId: string; repositoryId?: string }) => Promise<ProjectServiceRecord[]>
+    unbindProjectService: (input: { projectId: string; serviceId: string }) => Promise<void>
+    listUnboundProjectServices: (projectId: string) => Promise<ProjectServiceRecord[]>
+    removeLocalServiceDomain: (input: { projectId: string; serviceId: string; domainId: string }) => Promise<ProjectServiceRecord>
+    restoreLocalServiceDomain: (input: { projectId: string; serviceId: string; domainId: string }) => Promise<ProjectServiceRecord>
     syncProjectServices: (connectionId?: string, projectId?: string) => Promise<ProjectServiceRecord[]>
     checkProjectServices: (projectId?: string) => Promise<ProjectServiceRecord[]>
     checkServiceHealth: (scope: import('../../shared/service-health').ServiceHealthCheckScope) => Promise<ProjectServiceRecord[]>
@@ -3082,6 +3078,8 @@ interface Window {
     importGpgBundle: (input: { sourcePath: string }) => Promise<GitSetupStatus>
     copyGpgPublicKey: (fingerprint: string) => Promise<void>
     configureGitGpgSigning: (fingerprint: string) => Promise<GitSetupStatus>
+    workAssistant: import('../../shared/work-assistant').WorkAssistantApi
+    aiServices: import('../../shared/ai-services').AiServicesApi
     getAiSettings: () => Promise<AiSettingsView>
     connectCodexApiServiceToAi: () => Promise<AiSettingsView>
     syncCodexApiServiceToAi: () => Promise<AiSettingsView>
@@ -3219,6 +3217,8 @@ interface Window {
     listCodemagicApps: (input: CodemagicAppListInput) => Promise<CodemagicApp[]>
     createCodemagicArtifactPublicUrl: (input: CodemagicArtifactPublicUrlInput) => Promise<{ url: string; expiresAt: string }>
     listRsaPrivateKeys: () => Promise<RsaPrivateKeyRecord[]>
+    importRsaPrivateKeys: (input: import('../../shared/rsa-private-key-transfer').RsaPrivateKeyImportInput) => Promise<import('../../shared/rsa-private-key-transfer').RsaPrivateKeyImportResult>
+    exportRsaPrivateKeys: (input: import('../../shared/rsa-private-key-transfer').RsaPrivateKeyExportInput) => Promise<{ count: number } | null>
     createRsaPrivateKey: (input: RsaPrivateKeyCreateInput) => Promise<RsaPrivateKeyRecord>
     updateRsaPrivateKey: (input: RsaPrivateKeyUpdateInput) => Promise<RsaPrivateKeyRecord>
     deleteRsaPrivateKey: (id: string) => Promise<RsaPrivateKeyRecord[]>

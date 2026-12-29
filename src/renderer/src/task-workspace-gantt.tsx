@@ -13,8 +13,20 @@ export function TaskWorkspaceGantt({ sections, collapsed = [], onToggle, onSelec
   useEffect(() => () => cleanup.current?.(), [])
   const cell = scale === 'day' ? 100 : scale === 'week' ? 64 : 40, days = scale === 'day' ? 14 : scale === 'week' ? 35 : 62
   const start = dayjs(center).subtract(scale === 'day' ? 3 : 7, 'day').startOf('day'), today = dayjs().startOf('day').diff(start, 'day')
-  const rows = sections.flatMap(section => [{ type: 'group' as const, section }, ...(!collapsed.includes(section.id) ? section.tasks.map(task => ({ type: 'task' as const, task })) : [])])
-  const taskRows = new Map(rows.flatMap((row, index) => row.type === 'task' ? [[row.task.id, index] as const] : []))
+  const rows = sections.flatMap(section => [
+    { type: 'group' as const, section },
+    ...(!collapsed.includes(section.id) ? section.tasks.map(task => ({
+      type: 'task' as const, task, sectionId: section.id
+    })) : [])
+  ])
+  // One task may appear in several project sections. Only expanded rows can anchor arrows.
+  const taskRows = new Map<string, Map<string, number>>()
+  rows.forEach((row, index) => {
+    if (row.type !== 'task') return
+    const occurrences = taskRows.get(row.task.id) ?? new Map<string, number>()
+    occurrences.set(row.sectionId, index)
+    taskRows.set(row.task.id, occurrences)
+  })
   const offset = (value: string, zone: string) => dayjs(taskDateInZone(value, zone)).diff(start, 'day')
   function begin(event: React.PointerEvent, task: WorkspaceTask, mode: 'move' | 'start' | 'end') {
     event.preventDefault(); event.stopPropagation(); cleanup.current?.(); moved.current = false
@@ -33,8 +45,22 @@ export function TaskWorkspaceGantt({ sections, collapsed = [], onToggle, onSelec
   return <div className={`tw-gantt ${compact ? 'is-compact' : ''}`}><div className="tw-gantt-toolbar"><Space><Switch size="small" aria-label="时间线模式" checked={timeline} onChange={setTimeline} /> 时间线模式</Space><Space><strong>{dayjs(center).format('YYYY年M月')}</strong><Select aria-label="甘特图时间尺度" value={scale} onChange={setScale} options={[{ value: 'day', label: '按日显示' }, { value: 'week', label: '按周显示' }, { value: 'month', label: '按月显示' }]} /><Button onClick={() => { setCenter(dayjs().format('YYYY-MM-DD')); scroll.current?.scrollTo({ left: 0 }) }}>今天</Button><Button aria-label="上一时间段" onClick={() => setCenter(dayjs(center).subtract(scale === 'month' ? 1 : 7, scale === 'month' ? 'month' : 'day').format('YYYY-MM-DD'))}>‹</Button><Button aria-label="下一时间段" onClick={() => setCenter(dayjs(center).add(scale === 'month' ? 1 : 7, scale === 'month' ? 'month' : 'day').format('YYYY-MM-DD'))}>›</Button></Space></div>
     <div className="tw-gantt-scroll" ref={scroll}><div className="tw-gantt-canvas" style={{ width: days * cell + (timeline ? 180 : 360), gridTemplateColumns: `${timeline ? 180 : 360}px ${days * cell}px` }}>
       <div className="tw-gantt-title-head">任务标题</div><div className="tw-gantt-dates">{Array.from({ length: days }, (_, index) => <span key={index} style={{ width: cell }} className={start.add(index, 'day').isSame(dayjs(), 'day') ? 'is-today' : ''}>{start.add(index, 'day').format(scale === 'day' ? 'M/D ddd' : 'D')}</span>)}</div>
-      {rows.map((row, index) => row.type === 'group' ? <div className="tw-gantt-group" key={`group-${row.section.id}`} style={{ gridColumn: '1 / 3' }}><button className="tw-plain" onClick={() => onToggle?.(row.section.id)}>{collapsed.includes(row.section.id) ? '▸' : '▾'} {row.section.title} <span className="tw-muted">{row.section.tasks.length}</span></button></div> : <GanttRow key={row.task.id} task={row.task} cell={cell} index={index} days={days} offset={offset} dragging={dragging} onBegin={begin} onClick={() => { if (!moved.current) onSelect(row.task.id); moved.current = false }} />)}
-      <div className="tw-gantt-lines" style={{ left: timeline ? 180 : 360, width: days * cell, height: rows.length * 52, top: 50, pointerEvents: 'none', backgroundSize: `${cell}px 100%` }}>{today >= 0 && today < days ? <div className="tw-today-line" style={{ left: (today + 0.5) * cell }} /> : null}<svg width={days * cell} height={rows.length * 52}><defs><marker id="task-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#9ba9ca" /></marker></defs>{rows.flatMap((row, index) => row.type !== 'task' || !row.task.startDate ? [] : row.task.dependencyIds.flatMap(id => { const fromIndex = taskRows.get(id), source = rows.find(item => item.type === 'task' && item.task.id === id); if (fromIndex == null || source?.type !== 'task' || !source.task.dueDate) return []; const x1 = (offset(source.task.dueDate, source.task.timezone) + 1) * cell, x2 = offset(row.task.startDate!, row.task.timezone) * cell, y1 = fromIndex * 52 + 26, y2 = index * 52 + 26; return [<path key={`${id}/${row.task.id}`} d={`M${x1},${y1} H${x1 + 12} V${y2} H${x2 - 2}`} stroke="#9ba9ca" fill="none" markerEnd="url(#task-arrow)" />] }))}</svg></div>
+      {rows.map((row, index) => row.type === 'group' ? <div className="tw-gantt-group" key={`group-${row.section.id}`} style={{ gridColumn: '1 / 3' }}><button className="tw-plain" onClick={() => onToggle?.(row.section.id)}>{collapsed.includes(row.section.id) ? '▸' : '▾'} {row.section.title} <span className="tw-muted">{row.section.tasks.length}</span></button></div> : <GanttRow key={JSON.stringify([row.sectionId, row.task.id])} task={row.task} cell={cell} index={index} days={days} offset={offset} dragging={dragging} onBegin={begin} onClick={() => { if (!moved.current) onSelect(row.task.id); moved.current = false }} />)}
+      <div className="tw-gantt-lines" style={{ left: timeline ? 180 : 360, width: days * cell, height: rows.length * 52, top: 50, pointerEvents: 'none', backgroundSize: `${cell}px 100%` }}>{today >= 0 && today < days ? <div className="tw-today-line" style={{ left: (today + 0.5) * cell }} /> : null}<svg width={days * cell} height={rows.length * 52}><defs><marker id="task-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#9ba9ca" /></marker></defs>{rows.flatMap((row, index) => {
+        if (row.type !== 'task' || !row.task.startDate) return []
+        const x2 = offset(row.task.startDate, row.task.timezone) * cell
+        return row.task.dependencyIds.flatMap(id => {
+          const occurrences = taskRows.get(id)
+          const fromIndex = occurrences?.get(row.sectionId) ?? occurrences?.values().next().value
+          if (fromIndex == null) return []
+          const source = rows[fromIndex]
+          if (source.type !== 'task' || !source.task.dueDate) return []
+          const x1 = (offset(source.task.dueDate, source.task.timezone) + 1) * cell
+          const y1 = fromIndex * 52 + 26, y2 = index * 52 + 26
+          const key = JSON.stringify([source.sectionId, id, row.sectionId, row.task.id])
+          return [<path key={key} d={`M${x1},${y1} H${x1 + 12} V${y2} H${x2 - 2}`} stroke="#9ba9ca" fill="none" markerEnd="url(#task-arrow)" />]
+        })
+      })}</svg></div>
     </div></div></div>
 }
 function GanttRow({ task, cell, offset, dragging, onBegin, onClick }: { task: WorkspaceTask; cell: number; days: number; index: number; offset: (value: string, zone: string) => number; dragging: { id: string; days: number; mode: string } | null; onBegin: (event: React.PointerEvent, task: WorkspaceTask, mode: 'move' | 'start' | 'end') => void; onClick: () => void }) {

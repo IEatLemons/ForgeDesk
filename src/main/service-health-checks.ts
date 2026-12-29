@@ -15,6 +15,10 @@ export class ServiceHealthChecker {
     if (scope.serviceId && !selected.length) throw new Error('当前范围内未找到服务，请重新打开服务详情')
     if (!scope.projectId && !scope.serviceId && scope.environmentName) throw new Error('请指定要检查的项目或服务')
     const changedServices = new Set<string>()
+    // The service or domain may have been removed while an earlier request was pending.
+    const active = db.prepare(`SELECT 1 FROM global_service_domains d JOIN global_services s ON s.id = d.service_id
+      WHERE s.id = ? AND d.id = ? AND d.url = ? AND s.enabled = 1 AND d.enabled = 1
+        AND s.locally_unbound = 0 AND d.locally_removed = 0`)
     for (const service of selected) {
       if (!service.enabled) continue
       for (const domain of service.domains) {
@@ -22,8 +26,10 @@ export class ServiceHealthChecker {
         const key = `${service.id}:${domain.id}:${domain.url}`
         let flight = this.flights.get(key)
         if (!flight) {
+          if (!active.get(service.id, domain.id, domain.url)) continue
           flight = (async () => {
             const result = await checkServiceDomain(domain, fetcher, serviceHealthTimeoutMs)
+            if (!active.get(service.id, domain.id, domain.url)) return
             recordServiceMonitorCheck(db, { projectId: scope.projectId || '', serviceId: service.id, domainId: domain.id, ...result })
           })().finally(() => this.flights.delete(key))
           this.flights.set(key, flight)

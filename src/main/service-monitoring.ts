@@ -152,6 +152,8 @@ export type ProjectServiceBindingInput = {
   repositoryId?: string
 }
 
+export type LocalServiceDomainInput = { projectId: string; serviceId: string; domainId: string }
+
 export type ProjectServiceEnvironmentRecord = {
   id: string
   projectId: string
@@ -205,6 +207,7 @@ export type ProjectServiceRecord = {
   updatedAt: string
   environments: ProjectServiceEnvironmentRecord[]
   domains: ProjectServiceDomainRecord[]
+  locallyRemovedDomains?: ProjectServiceDomainRecord[]
 }
 
 export type ServiceMonitorCheckInput = {
@@ -595,6 +598,8 @@ export function migrateServiceMonitoringTables(db: DatabaseLike): void {
 
   addColumnIfMissing(db, 'global_service_connections', 'project_id', "TEXT NOT NULL DEFAULT ''")
   addColumnIfMissing(db, 'global_services', 'project_id', "TEXT NOT NULL DEFAULT ''")
+  addColumnIfMissing(db, 'global_services', 'locally_unbound', 'INTEGER NOT NULL DEFAULT 0')
+  addColumnIfMissing(db, 'global_service_domains', 'locally_removed', 'INTEGER NOT NULL DEFAULT 0')
   addColumnIfMissing(db, 'global_service_connections', 'auth_method', "TEXT NOT NULL DEFAULT 'token'")
   migrateRailwayOAuthTable(db)
 
@@ -779,6 +784,14 @@ function mapServiceRow(db: DatabaseLike, row: Record<string, unknown>): ProjectS
   const serviceId = String(row.id)
   const boundProjectId = String(row.bound_project_id ?? row.project_id ?? '')
   const boundRepositoryId = String(row.bound_repository_id ?? row.repository_id ?? '')
+  const domains: ProjectServiceDomainRecord[] = []
+  const locallyRemovedDomains: ProjectServiceDomainRecord[] = []
+  const rows = db.prepare('SELECT * FROM global_service_domains WHERE service_id = ? ORDER BY domain ASC').all(serviceId)
+  for (const value of rows) {
+    const domain = value as Record<string, unknown>
+    const target = domain.locally_removed ? locallyRemovedDomains : domains
+    target.push(mapDomainRow(domain))
+  }
 
   return {
     id: serviceId,
@@ -801,10 +814,8 @@ function mapServiceRow(db: DatabaseLike, row: Record<string, unknown>): ProjectS
       .prepare('SELECT * FROM global_service_environments WHERE service_id = ? ORDER BY name ASC')
       .all(serviceId)
       .map((environmentRow) => mapEnvironmentRow(environmentRow as Record<string, unknown>)),
-    domains: db
-      .prepare('SELECT * FROM global_service_domains WHERE service_id = ? ORDER BY domain ASC')
-      .all(serviceId)
-      .map((domainRow) => mapDomainRow(domainRow as Record<string, unknown>))
+    domains,
+    ...(locallyRemovedDomains.length ? { locallyRemovedDomains } : {})
   }
 }
 
@@ -1015,7 +1026,7 @@ export function listProjectServices(db: DatabaseLike, projectId: string): Projec
       SELECT services.*, bindings.project_id AS bound_project_id, bindings.repository_id AS bound_repository_id
       FROM global_services services
       INNER JOIN project_service_bindings bindings ON bindings.service_id = services.id
-      WHERE bindings.project_id = ?
+      WHERE bindings.project_id = ? AND services.locally_unbound = 0
       ORDER BY services.created_at ASC
     `
     )
@@ -1023,17 +1034,29 @@ export function listProjectServices(db: DatabaseLike, projectId: string): Projec
     .map((row) => mapServiceRow(db, row as Record<string, unknown>))
 }
 
-export function listAllProjectServices(db: DatabaseLike): ProjectServiceRecord[] {
+function allServiceRows(db: DatabaseLike): Record<string, unknown>[] {
   return db
     .prepare("SELECT services.*, services.project_id AS bound_project_id, services.repository_id AS bound_repository_id FROM global_services services ORDER BY services.created_at ASC")
-    .all()
-    .map((row) => mapServiceRow(db, row as Record<string, unknown>))
+    .all() as Record<string, unknown>[]
+}
+
+export function listAllProjectServices(db: DatabaseLike): ProjectServiceRecord[] {
+  return allServiceRows(db).filter(row => !row.locally_unbound).map(row => mapServiceRow(db, row))
+}
+
+export function listUnboundProjectServices(db: DatabaseLike, projectId: string): ProjectServiceRecord[] {
+  assertProjectExists(db, projectId)
+  return db.prepare('SELECT * FROM global_services WHERE project_id = ? AND locally_unbound = 1 ORDER BY name')
+    .all(projectId).map(row => mapServiceRow(db, row as Record<string, unknown>))
+}
+
+function getServiceRow(db: DatabaseLike, serviceId: string): Record<string, unknown> | undefined {
+  return db.prepare('SELECT * FROM global_services WHERE id = ?').get(serviceId) as Record<string, unknown> | undefined
 }
 
 function getProjectService(db: DatabaseLike, serviceId: string): ProjectServiceRecord | null {
-  const row = db.prepare('SELECT * FROM global_services WHERE id = ?').get(serviceId) as Record<string, unknown> | undefined
-
-  return row ? mapServiceRow(db, row) : null
+  const row = getServiceRow(db, serviceId)
+  return row && !row.locally_unbound ? mapServiceRow(db, row) : null
 }
 
 function replaceServiceEnvironments(db: DatabaseLike, service: ProjectServiceRecord, environments: ProjectServiceEnvironmentInput[]): Map<string, string> {
@@ -1073,37 +1096,12 @@ function replaceServiceEnvironments(db: DatabaseLike, service: ProjectServiceRec
   return environmentIds
 }
 
-function replaceServiceDomains(db: DatabaseLike, service: ProjectServiceRecord, domains: ProjectServiceDomainInput[], environmentIds: Map<string, string>): void {
-  const now = nowIso()
-
-  db.prepare('DELETE FROM global_service_domains WHERE service_id = ?').run(service.id)
-
-  for (const domainInput of domains) {
-    const domain = normalizeDomainValue(domainInput.domain)
-    const environmentName = trimText(domainInput.environmentName)
-    const url = trimText(domainInput.url) || buildServiceHealthUrl(domain, service.healthPath)
-
-    db.prepare(
-      `
-      INSERT INTO global_service_domains (
-        id, service_id, environment_id, environment_name, domain, url, kind, enabled,
-        last_status, last_status_code, last_response_ms, last_checked_at, last_error, created_at, updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 0, 0, '', '', ?, ?)
-    `
-    ).run(
-      createId('service-domain'),
-      service.id,
-      environmentName ? environmentIds.get(environmentName) ?? '' : '',
-      environmentName,
-      domain,
-      url,
-      normalizeDomainKind(domainInput.kind),
-      domainInput.enabled === false ? 0 : 1,
-      now,
-      now
-    )
-  }
+function locallyRemoved(service: ProjectServiceRecord, input: ProjectServiceDomainInput): boolean {
+  // Vercel's full discovery omits the environment returned by incremental refresh.
+  return service.locallyRemovedDomains?.some(domain =>
+    domain.domain.toLowerCase() === normalizeDomainValue(input.domain).toLowerCase() &&
+    (service.provider === 'vercel' || domain.environmentName === trimText(input.environmentName))
+  ) ?? false
 }
 
 export function saveProjectService(db: DatabaseLike, input: ProjectServiceInput): ProjectServiceRecord {
@@ -1118,7 +1116,9 @@ export function saveProjectService(db: DatabaseLike, input: ProjectServiceInput)
     throw new Error('请输入服务名称')
   }
 
-  const editing = input.id ? getProjectService(db, input.id) : null
+  const row = input.id ? getServiceRow(db, input.id) : undefined
+  if (row?.locally_unbound) throw new Error('服务已解绑，请先在运行配置中重新绑定')
+  const editing = row ? mapServiceRow(db, row) : null
   const connection = input.connectionId ? getServiceConnectionSecret(db, input.connectionId) : null
   const projectId = trimText(input.projectId) || editing?.projectId || connection?.projectId || ''
   if (editing?.projectId && editing.projectId !== projectId) throw new Error('不能修改其他项目的服务')
@@ -1189,7 +1189,7 @@ export function saveProjectService(db: DatabaseLike, input: ProjectServiceInput)
   }
 
   const environmentIds = replaceServiceEnvironments(db, service, input.environments ?? [])
-  replaceServiceDomains(db, { ...service, healthPath }, input.domains ?? [], environmentIds)
+  reconcileServiceDomains(db, service, input.domains ?? [], environmentIds)
 
   if (projectId) {
     bindProjectService(db, { projectId, serviceId: id, repositoryId: input.repositoryId ?? editing?.repositoryId })
@@ -1250,24 +1250,81 @@ export async function deployVercelStaticProjectForService(
   return deployVercelStaticProject(connection, projectId, input, fetcher)
 }
 
+function changeServiceBinding(db: DatabaseLike, change: () => void): void {
+  db.exec('SAVEPOINT change_service_binding')
+  try {
+    change()
+    db.exec('RELEASE change_service_binding')
+  } catch (error) {
+    db.exec('ROLLBACK TO change_service_binding; RELEASE change_service_binding')
+    throw error
+  }
+}
+
+function requireOwnedBinding(db: DatabaseLike, { projectId, serviceId }: ProjectServiceBindingInput): { repository_id: string } {
+  const binding = db.prepare(`
+    SELECT b.repository_id FROM project_service_bindings b
+    JOIN global_services s ON s.id = b.service_id AND s.project_id = b.project_id
+    WHERE b.project_id = ? AND b.service_id = ? AND s.locally_unbound = 0
+      AND NOT EXISTS (SELECT 1 FROM project_service_bindings other WHERE other.service_id = b.service_id AND other.project_id != b.project_id)
+  `).get(projectId, serviceId) as { repository_id: string } | undefined
+  if (!binding) throw new Error('当前项目未绑定此服务，请刷新后重试')
+  return binding
+}
+
+export function unbindProjectService(db: DatabaseLike, input: ProjectServiceBindingInput): void {
+  changeServiceBinding(db, () => {
+    const binding = requireOwnedBinding(db, input)
+    db.prepare('UPDATE global_services SET locally_unbound = 1, repository_id = ?, updated_at = ? WHERE id = ? AND project_id = ?')
+      .run(binding.repository_id, nowIso(), input.serviceId, input.projectId)
+    db.prepare('DELETE FROM project_service_bindings WHERE project_id = ? AND service_id = ?').run(input.projectId, input.serviceId)
+  })
+}
+
 export function bindProjectService(db: DatabaseLike, input: ProjectServiceBindingInput): ProjectServiceRecord[] {
   assertProjectExists(db, input.projectId)
-
-  const service = getProjectService(db, input.serviceId)
-  if (!service) throw new Error('服务不存在')
-  if (service.projectId && service.projectId !== input.projectId) throw new Error('不能绑定其他项目的服务')
+  const row = getServiceRow(db, input.serviceId)
+  if (!row) throw new Error('服务不存在')
+  if (row.project_id && row.project_id !== input.projectId) throw new Error('不能绑定其他项目的服务')
 
   const now = nowIso()
-
-  db.prepare(
-    `
+  const repositoryId = trimText(input.repositoryId ?? row.repository_id)
+  const bind = () => db.prepare(`
     INSERT INTO project_service_bindings (project_id, service_id, repository_id, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(project_id, service_id) DO UPDATE SET repository_id = excluded.repository_id, updated_at = excluded.updated_at
-  `
-  ).run(input.projectId, input.serviceId, trimText(input.repositoryId), now, now)
+  `).run(input.projectId, input.serviceId, repositoryId, now, now)
+  if (row.locally_unbound) {
+    changeServiceBinding(db, () => {
+      bind()
+      db.prepare('UPDATE global_services SET locally_unbound = 0, repository_id = ?, updated_at = ? WHERE id = ? AND project_id = ?')
+        .run(repositoryId, now, input.serviceId, input.projectId)
+    })
+  } else {
+    bind()
+  }
 
   return listProjectServices(db, input.projectId)
+}
+
+function setLocalDomainRemoval(db: DatabaseLike, input: LocalServiceDomainInput, removed: boolean): ProjectServiceRecord {
+  const binding = requireOwnedBinding(db, input)
+  const row = getServiceRow(db, input.serviceId)!
+  const domain = db.prepare('SELECT locally_removed FROM global_service_domains WHERE id = ? AND service_id = ?')
+    .get(input.domainId, input.serviceId) as { locally_removed: number } | undefined
+  if (!domain || Boolean(domain.locally_removed) === removed) throw new Error('域名配置已变更，请刷新后重试')
+  db.prepare(`UPDATE global_service_domains SET locally_removed = ?, updated_at = ?,
+    environment_id = COALESCE((SELECT id FROM global_service_environments WHERE service_id = ? AND name = global_service_domains.environment_name), '')
+    WHERE id = ? AND service_id = ?`).run(removed ? 1 : 0, nowIso(), input.serviceId, input.domainId, input.serviceId)
+  return mapServiceRow(db, { ...row, bound_repository_id: binding.repository_id })
+}
+
+export function removeLocalServiceDomain(db: DatabaseLike, input: LocalServiceDomainInput): ProjectServiceRecord {
+  return setLocalDomainRemoval(db, input, true)
+}
+
+export function restoreLocalServiceDomain(db: DatabaseLike, input: LocalServiceDomainInput): ProjectServiceRecord {
+  return setLocalDomainRemoval(db, input, false)
 }
 
 export function saveServiceExternalProjectAlias(db: DatabaseLike, input: ServiceExternalProjectAliasInput): ProjectServiceRecord[] {
@@ -1344,6 +1401,7 @@ export function listServiceMonitorHistory(db: DatabaseLike, projectId: string, d
       SELECT checks.*, bindings.project_id AS project_id
       FROM global_service_monitor_checks checks
       INNER JOIN project_service_bindings bindings ON bindings.service_id = checks.service_id
+      INNER JOIN global_service_domains d ON d.id = checks.domain_id AND d.locally_removed = 0
       WHERE bindings.project_id = ? AND checks.checked_at >= ?
       ORDER BY checks.checked_at DESC
     `
@@ -1356,7 +1414,10 @@ export function listAllServiceMonitorHistory(db: DatabaseLike, days = 30): Servi
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
 
   return db
-    .prepare("SELECT checks.*, '' AS project_id FROM global_service_monitor_checks checks WHERE checked_at >= ? ORDER BY checked_at DESC")
+    .prepare(`SELECT checks.*, '' AS project_id FROM global_service_monitor_checks checks
+      JOIN global_services s ON s.id = checks.service_id AND s.locally_unbound = 0
+      JOIN global_service_domains d ON d.id = checks.domain_id AND d.locally_removed = 0
+      WHERE checks.checked_at >= ? ORDER BY checks.checked_at DESC`)
     .all(since)
     .map((row) => mapMonitorCheckRow(row as Record<string, unknown>))
 }
@@ -1372,6 +1433,7 @@ export function listLatestServiceMonitorChecks(db: DatabaseLike, projectId: stri
       SELECT checks.*, bindings.project_id AS project_id
       FROM global_service_monitor_checks checks
       INNER JOIN project_service_bindings bindings ON bindings.service_id = checks.service_id
+      INNER JOIN global_service_domains d ON d.id = checks.domain_id AND d.locally_removed = 0
       INNER JOIN (
         SELECT domain_id, MAX(checked_at) AS checked_at
         FROM global_service_monitor_checks
@@ -1424,17 +1486,17 @@ export function upsertProviderServiceSnapshot(
   db: DatabaseLike,
   connectionId: string,
   snapshot: ProviderServiceSnapshot
-): ProjectServiceRecord {
-  const existing = listAllProjectServices(db).find(
-    (service) =>
-      service.provider === snapshot.provider &&
-      service.connectionId === connectionId &&
-      service.externalProjectId === snapshot.externalProjectId &&
-      service.externalServiceId === (snapshot.externalServiceId ?? '')
+): ProjectServiceRecord | null {
+  // Look up detached rows too, so a late sync cannot recreate a binding or a duplicate service.
+  const row = allServiceRows(db).find(
+    item => item.provider === snapshot.provider && item.connection_id === connectionId &&
+      item.external_project_id === snapshot.externalProjectId && item.external_service_id === (snapshot.externalServiceId ?? '')
   )
-
+  if (row?.locally_unbound) return null
+  const existing = row ? mapServiceRow(db, row) : undefined
   const connection = getServiceConnectionSecret(db, connectionId)
-  return saveProjectService(db, { ...providerSnapshotToProjectServiceInput(connectionId, snapshot, existing), projectId: connection?.projectId || undefined })
+  if (!connection) return null
+  return saveProjectService(db, { ...providerSnapshotToProjectServiceInput(connectionId, snapshot, existing), projectId: connection.projectId || undefined })
 }
 
 export async function syncServiceConnection(db: DatabaseLike, connectionId: string, fetcher: ServiceProviderFetch = fetch): Promise<ProjectServiceRecord[]> {
@@ -1453,7 +1515,8 @@ export async function syncServiceConnection(db: DatabaseLike, connectionId: stri
       ? await syncVercelProviderServices(connection, fetcher)
       : await syncRailwayProviderServices(connection, fetcher)
 
-  return snapshots.map((snapshot) => upsertProviderServiceSnapshot(db, connectionId, snapshot))
+  return snapshots.map(snapshot => upsertProviderServiceSnapshot(db, connectionId, snapshot))
+    .filter((service): service is ProjectServiceRecord => service !== null)
 }
 
 type VercelServiceContext = {
@@ -1683,24 +1746,33 @@ function updateOperationsEnvironments(db: DatabaseLike, service: ProjectServiceR
 
 function updateOperationsDomains(db: DatabaseLike, service: ProjectServiceRecord, domains: ProviderServiceDomainSnapshot[]): void {
   const manual = service.domains.filter(domain => domain.kind === 'manual' && !domains.some(item => normalizeDomainValue(item.domain) === domain.domain))
+  reconcileServiceDomains(db, service, [...domains, ...manual], new Map(service.environments.map(env => [env.name, env.id])), true)
+}
+
+// Reuse IDs to preserve check history. Locally removed rows stay out of both the upsert and the pruning pass.
+function reconcileServiceDomains(db: DatabaseLike, service: ProjectServiceRecord, domains: ProjectServiceDomainInput[], environmentIds: Map<string, string>, incremental = false): void {
   const kept = new Set<string>()
   const statement = db.prepare(`INSERT INTO global_service_domains
     (id, service_id, environment_id, environment_name, domain, url, kind, enabled, last_status, last_status_code, last_response_ms, last_checked_at, last_error, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
     environment_id=excluded.environment_id, environment_name=excluded.environment_name, domain=excluded.domain,
-    url=excluded.url, kind=excluded.kind, last_status=excluded.last_status, last_status_code=excluded.last_status_code,
+    url=excluded.url, kind=excluded.kind, enabled=excluded.enabled, last_status=excluded.last_status, last_status_code=excluded.last_status_code,
     last_response_ms=excluded.last_response_ms, last_checked_at=excluded.last_checked_at, last_error=excluded.last_error, updated_at=excluded.updated_at`)
-  for (const input of [...domains, ...manual]) {
+  for (const input of domains) {
+    if (locallyRemoved(service, input)) continue
     const domain = normalizeDomainValue(input.domain)
-    const name = input.environmentName || ''
-    const existing = service.domains.find(value => value.domain === domain && value.environmentName === name)
-      ?? service.domains.find(value => value.domain === domain && !kept.has(value.id))
+    const name = trimText(input.environmentName)
+    const matches = service.domains.filter(value => value.domain.toLowerCase() === domain.toLowerCase())
+    const existing = matches.find(value => value.environmentName === name)
+      ?? (service.provider === 'vercel' ? matches.find(value => !kept.has(value.id) && (!name || !value.environmentName)) : undefined)
     const id = existing?.id || createId('service-domain')
     if (kept.has(id)) continue
     kept.add(id)
-    const url = 'url' in input && typeof input.url === 'string' ? input.url : buildServiceHealthUrl(domain, service.healthPath)
+    const url = trimText(input.url) || buildServiceHealthUrl(domain, service.healthPath)
     const health = existing?.url === url ? existing : undefined
-    statement.run(id, service.id, service.environments.find(environment => environment.name === name)?.id || '', name, domain, url, input.kind || 'custom', existing?.enabled === false || input.enabled === false ? 0 : 1,
+    const enabled = input.enabled !== false && (!incremental || existing?.enabled !== false)
+    const kind = incremental ? input.kind || 'custom' : normalizeDomainKind(input.kind)
+    statement.run(id, service.id, environmentIds.get(name) || '', name, domain, url, kind, enabled ? 1 : 0,
       health?.lastStatus || 'unknown', health?.lastStatusCode || 0, health?.lastResponseMs || 0, health?.lastCheckedAt || '', health?.lastError || '', existing?.createdAt || nowIso(), nowIso())
   }
   for (const domain of service.domains) if (!kept.has(domain.id)) db.prepare('DELETE FROM global_service_domains WHERE id = ?').run(domain.id)
@@ -1935,6 +2007,7 @@ export async function addServiceDomain(
   fetcher: ServiceProviderFetch = fetch
 ): Promise<ProjectServiceRecord> {
   const { service, connection, projectId } = getVercelServiceContext(db, serviceId)
+  if (locallyRemoved(service, { domain: input.name })) throw new Error('请先在「已移除域名」中恢复此域名的本地配置')
   const environment = input.environmentName ? service.environments.find((item) => item.name === input.environmentName) : null
 
   await addVercelProjectDomain(
@@ -1959,6 +2032,7 @@ export async function removeServiceDomain(
 ): Promise<ProjectServiceRecord> {
   const { service, connection, projectId } = getVercelServiceContext(db, serviceId)
 
+  if (locallyRemoved(service, { domain })) throw new Error('此域名已从本地移除，请刷新后重试')
   await removeVercelProjectDomain(connection, projectId, domain, removeRedirects, fetcher)
 
   return syncServiceAndRead(db, service, fetcher)

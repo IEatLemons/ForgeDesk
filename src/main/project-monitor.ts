@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
 import {
-  monitorRanges, type MonitorBinding, type MonitorBindingInput, type MonitorContainer,
+  monitorRanges, monitorSiteUrl, type MonitorBinding, type MonitorBindingInput, type MonitorContainer,
   type MonitorDisk, type MonitorHistory, type MonitorPoint, type MonitorPreview, type MonitorRange,
   type MonitorSample, type MonitorSnapshot, type MonitorOverview, type ServerMonitorSample, type ServerMonitorSnapshot
 } from '../shared/project-monitor.js'
@@ -172,7 +172,7 @@ export function migrateProjectMonitor(db: Database): void {
     CREATE TABLE IF NOT EXISTS project_monitor_bindings (
       id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       host_id TEXT NOT NULL, compose_project TEXT NOT NULL, environment TEXT NOT NULL,
-      source_id TEXT NOT NULL UNIQUE, group_name TEXT,
+      source_id TEXT NOT NULL UNIQUE, group_name TEXT, site_url TEXT,
       UNIQUE (host_id, compose_project)
     );
     CREATE TABLE IF NOT EXISTS project_monitor_cache (
@@ -181,12 +181,13 @@ export function migrateProjectMonitor(db: Database): void {
       PRIMARY KEY (binding_id, range_key)
     );
   `)
-  if (!db.prepare("SELECT name FROM pragma_table_info('project_monitor_bindings') WHERE name = 'group_name'").get()) {
-    db.exec('ALTER TABLE project_monitor_bindings ADD COLUMN group_name TEXT')
+  const columns = db.prepare("SELECT name FROM pragma_table_info('project_monitor_bindings')").all() as { name: string }[]
+  for (const name of ['group_name', 'site_url']) {
+    if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE project_monitor_bindings ADD COLUMN ${name} TEXT`)
   }
 }
 
-const bindingFields = 'id, project_id AS projectId, host_id AS hostId, compose_project AS composeProject, environment, source_id AS sourceId, group_name AS groupName'
+const bindingFields = 'id, project_id AS projectId, host_id AS hostId, compose_project AS composeProject, environment, source_id AS sourceId, group_name AS groupName, site_url AS siteUrl'
 
 export class ProjectMonitorService {
   private inflight = new Map<string, Promise<MonitorSnapshot>>()
@@ -229,7 +230,7 @@ export class ProjectMonitorService {
     if (!this.db().prepare('SELECT id FROM projects WHERE id = ?').get(input.projectId)) throw new Error('请选择已有的 ForgeDesk 项目')
     return {
       projectId: input.projectId, hostId: input.hostId, composeProject: input.composeProject,
-      environment: input.environment, groupName: input.groupName?.trim() ?? null
+      environment: input.environment, groupName: input.groupName?.trim() ?? null, siteUrl: monitorSiteUrl(input.siteUrl)
     }
   }
 
@@ -285,8 +286,8 @@ export class ProjectMonitorService {
     const binding = { ...input, id: randomUUID(), sourceId: history.sourceId }
     this.mutate(db => {
       this.assertAvailable(db, binding)
-      db.prepare('INSERT INTO project_monitor_bindings (id, project_id, host_id, compose_project, environment, source_id, group_name) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(binding.id, binding.projectId, binding.hostId, binding.composeProject, binding.environment, binding.sourceId, binding.groupName ?? null)
+      db.prepare('INSERT INTO project_monitor_bindings (id, project_id, host_id, compose_project, environment, source_id, group_name, site_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(binding.id, binding.projectId, binding.hostId, binding.composeProject, binding.environment, binding.sourceId, binding.groupName ?? null, binding.siteUrl ?? null)
       this.cache(binding.id, '24h', history)
     })
     return binding
@@ -299,14 +300,15 @@ export class ProjectMonitorService {
     const history = sameEndpoint ? null : await this.fetch(input.hostId, input.composeProject, '24h')
     const next: MonitorBinding = {
       ...input, id: before.id, sourceId: history?.sourceId ?? before.sourceId,
-      groupName: raw.groupName === undefined ? before.groupName : input.groupName
+      groupName: raw.groupName === undefined ? before.groupName : input.groupName,
+      siteUrl: raw.siteUrl === undefined ? before.siteUrl : input.siteUrl
     }
     this.mutate(db => {
       const current = this.binding(before.id)
       if (JSON.stringify(current) !== JSON.stringify(before)) throw new Error('绑定已更新，请刷新后重试')
       this.assertAvailable(db, next)
-      db.prepare('UPDATE project_monitor_bindings SET project_id = ?, host_id = ?, compose_project = ?, environment = ?, source_id = ?, group_name = ? WHERE id = ?')
-        .run(next.projectId, next.hostId, next.composeProject, next.environment, next.sourceId, next.groupName ?? null, next.id)
+      db.prepare('UPDATE project_monitor_bindings SET project_id = ?, host_id = ?, compose_project = ?, environment = ?, source_id = ?, group_name = ?, site_url = ? WHERE id = ?')
+        .run(next.projectId, next.hostId, next.composeProject, next.environment, next.sourceId, next.groupName ?? null, next.siteUrl ?? null, next.id)
       if (next.sourceId !== before.sourceId || next.composeProject !== before.composeProject) {
         db.prepare('DELETE FROM project_monitor_cache WHERE binding_id = ?').run(next.id)
       }

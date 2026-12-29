@@ -4,6 +4,7 @@ import { CheckOutlined, CopyOutlined, DeleteOutlined, ExpandOutlined, MoreOutlin
 import type { TaskEvent, TaskWorkspaceSnapshot, WorkspaceTask } from '../../shared/task-workspace'
 import { defaultTaskGroupTitle, taskOverdue } from '../../shared/task-workspace'
 import { sendTaskCommand } from './use-task-workspace'
+import { workProjectField } from './task-project-view'
 import { TaskCreateDialog, type TaskCreateValues } from './task-create-dialog'
 import { TaskAttachmentImage, TaskDateControl, TaskFieldEditor, TaskPersonBadge, TaskRichText, priorityLabels, taskSave } from './task-workspace-controls'
 
@@ -74,11 +75,14 @@ export function TaskWorkspaceDetail({ task, snapshot, onClose, onSelect, onOpenP
     }
     setRelation(null)
   }
-  function createChild(values: TaskCreateValues) {
+  const work = workProjectField(snapshot.fields)
+  const workId = work && task?.values[work.id]
+  function createChild(values: TaskCreateValues, childWorkId?: string) {
     if (!task) return Promise.resolve(null)
     const lists = new Set(snapshot.lists.filter(list => !list.archived).map(list => list.id))
     return sendTaskCommand({ type: 'save-task', input: {
-      ...values, parentId: task.id, links: task.links.filter(link => lists.has(link.listId)), ownerId: task.ownerId
+      ...values, ...(work && childWorkId ? { values: { [work.id]: childWorkId } } : {}),
+      parentId: task.id, links: task.links.filter(link => lists.has(link.listId)), ownerId: task.ownerId
     } })
   }
   const children = task ? snapshot.tasks.filter(item => item.parentId === task.id) : []
@@ -112,7 +116,7 @@ export function TaskWorkspaceDetail({ task, snapshot, onClose, onSelect, onOpenP
         </Space>
       </div>
       <div className="tw-detail-line"><span className="tw-label">优先级</span><Select value={task.priority} aria-label="任务优先级" options={Object.entries(priorityLabels).map(([value, label]) => ({ value, label }))} onChange={priority => void taskSave(task, { priority })} style={{ width: 120 }} /></div>
-      {snapshot.fields.filter(field => task.links.some(link => snapshot.lists.find(list => list.id === link.listId)?.fieldIds.includes(field.id)) || task.values[field.id] != null).map(field => <div className="tw-detail-line" key={field.id}><span className="tw-label">{field.title}</span><TaskFieldEditor field={field} value={task.values[field.id] ?? null} snapshot={snapshot} onChange={value => void taskSave(task, { values: { ...task.values, [field.id]: value } })} /></div>)}
+      {snapshot.fields.filter(field => field.id === work?.id || task.links.some(link => snapshot.lists.find(list => list.id === link.listId)?.fieldIds.includes(field.id)) || task.values[field.id] != null).map(field => <div className="tw-detail-line" key={field.id}><span className="tw-label">{field.title}</span><TaskFieldEditor field={field} value={task.values[field.id] ?? null} snapshot={snapshot} onChange={value => void taskSave(task, { values: { ...task.values, [field.id]: value } })} /></div>)}
       <TaskRichText value={task.description} onChange={description => void taskSave(task, { description })} />
       <div className="tw-subtasks">
         <h4>子任务 <span className="tw-muted">{children.filter(child => child.done).length} / {children.length}</span></h4>
@@ -129,6 +133,7 @@ export function TaskWorkspaceDetail({ task, snapshot, onClose, onSelect, onOpenP
     </div>}</> : null}
   </Drawer>
   {task && creatingChild ? <TaskCreateDialog dialogTitle="添加子任务" projects={snapshot.projects}
+    workProject={work} initialWorkId={typeof workId === 'string' ? workId : undefined}
     initialProjectIds={task.projectIds} predecessors={children} onClose={() => setCreatingChild(false)} onCreate={createChild} /> : null}
   <Modal centered zIndex={1200} title="关联项目" open={!!projectEdit} onCancel={() => setProjectEdit(null)}
     onOk={() => void saveProjects()} confirmLoading={savingProjects} okText="保存">

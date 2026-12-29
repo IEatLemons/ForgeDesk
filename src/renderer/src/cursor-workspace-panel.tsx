@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Badge, Button, Empty, List, Select, Space, Tag, Typography } from 'antd'
+import { Alert, Badge, Button, Empty, Flex, List, Segmented, Select, Space, Tag, Typography } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
 import { useForgeDeskStore } from './store'
 import type { CodexProjectMonitorSnapshot, CodexUncommittedAlert } from './data'
@@ -9,11 +9,13 @@ import { message } from './app-message'
 import { WorkspaceChangeNotice } from './codex-workspace-panel'
 
 export function CursorWorkspacePanel({
-  view, visible = true, projectFilter, showArchivedProjects = false, focusAlert, focusRequestId, onOpenDirectoryTerminal, onOpenForgeProject
+  view, onViewChange, visible = true, projectFilter, focusDirectoryKey, showArchivedProjects = false, focusAlert, focusRequestId, onOpenDirectoryTerminal, onOpenForgeProject
 }: {
   view: 'activity' | 'directories'
+  onViewChange: (view: 'activity' | 'directories') => void
   visible?: boolean
   projectFilter?: string
+  focusDirectoryKey?: string
   showArchivedProjects?: boolean
   focusAlert?: CodexUncommittedAlert | null
   focusRequestId?: number
@@ -28,6 +30,12 @@ export function CursorWorkspacePanel({
   const visibleSnapshot = useMemo(() => snapshot ? filterCodexMonitorSnapshot(snapshot, forgeProjects, {
     providerId: 'cursor', projectId: projectFilter, showArchivedProjects
   }).cursor : undefined, [snapshot, forgeProjects, projectFilter, showArchivedProjects])
+
+  const directories = useMemo(() => {
+    const rows = visibleSnapshot?.projects ?? []
+    if (!focusDirectoryKey) return rows
+    return [...rows].sort((a, b) => Number(b.key === focusDirectoryKey) - Number(a.key === focusDirectoryKey))
+  }, [visibleSnapshot, focusDirectoryKey])
 
   const refresh = useCallback(async () => {
     if (!window.forgeDesk) return
@@ -64,17 +72,18 @@ export function CursorWorkspacePanel({
   }
 
   return <section className="workspace-section" aria-label={view === 'activity' ? 'Cursor 运行动态' : 'Cursor 工作目录'}>
-    <div className="workspace-section-header">
-      <Typography.Title level={3}>{view === 'activity' ? 'Cursor 运行动态' : 'Cursor 工作目录'}</Typography.Title>
+    <Flex justify="space-between" align="center" wrap gap={12} style={{ marginBottom: 12 }}>
+      <Segmented<'activity' | 'directories'> aria-label="Cursor 视图" value={view} onChange={onViewChange}
+        options={[{ label: '运行动态', value: 'activity' }, { label: '工作目录', value: 'directories' }]} />
       <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refresh()}>刷新</Button>
-    </div>
+    </Flex>
     {error || visibleSnapshot?.error ? <Alert type="error" showIcon message={error || visibleSnapshot?.error} /> : null}
     {view === 'activity' && visibleSnapshot?.available ? <Space wrap>
       <Badge status={visibleSnapshot.running ? 'processing' : 'default'} text={`${visibleSnapshot.running} 运行中`} />
       <span>{visibleSnapshot.completed} 已完成</span>
       <span>{visibleSnapshot.uncommitted} 未提交</span>
     </Space> : null}
-    <List dataSource={visibleSnapshot?.projects ?? []} loading={refreshing && !snapshot}
+    <List dataSource={directories} loading={refreshing && !snapshot}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 Cursor 工作目录" /> }}
       renderItem={item => <List.Item actions={[
         ...(item.openAlert ? [<Button key="alert" onClick={() => setAlert(item.openAlert)}>未提交改动</Button>] : []),

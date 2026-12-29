@@ -16,6 +16,11 @@ export type ProjectRow = {
   groupName?: string | null
   hostName?: string
   bindingId?: string
+  bindingIds: string[]
+  level?: 'root' | 'project'
+  containerId?: string
+  deployment?: string
+  status?: string
   children?: ProjectRow[]
   cpu: number | null
   memory: number | null
@@ -36,6 +41,7 @@ function summarize(key: string, name: string, children: ProjectRow[]): ProjectRo
   const disks = children.flatMap(row => row.disk ? [row.disk] : [])
   const times = children.flatMap(row => row.at ? [row.at] : [])
   return {
+    bindingIds: children.flatMap(child => child.bindingIds),
     key, name, projectId: first.projectId, hostName: first.hostName, groupName: first.groupName, children,
     environment: environments.size === 1 ? [...environments][0] : '多环境',
     cpu: sum(children.map(row => row.cpu)),
@@ -52,9 +58,61 @@ function summarize(key: string, name: string, children: ProjectRow[]): ProjectRo
   }
 }
 
+function containerRows(row: ProjectRow, latest: MonitorSample | null): ProjectRow[] {
+  const missing = new Set(latest?.unavailable_services)
+  const base = {
+    projectId: row.projectId, bindingId: row.bindingId, bindingIds: row.bindingIds,
+    environment: row.environment, hostName: row.hostName, at: row.at,
+    disk: null, diskError: false, deployment: row.name
+  }
+  const containers: ProjectRow[] = (latest?.containers ?? []).map(container => ({
+    ...base, key: JSON.stringify([row.key, 'container', container.id]),
+    name: container.service, containerId: container.id, cpu: container.cpu_avg_vcpu,
+    memory: container.memory_bytes, partial: container.cpu_avg_vcpu == null,
+    status: missing.has(container.service) ? '异常' : undefined
+  }))
+  for (const service of missing) {
+    if (containers.some(item => item.name === service)) continue
+    containers.push({
+      ...base, key: JSON.stringify([row.key, 'missing', service]), name: service,
+      cpu: null, memory: null, partial: true, status: '不可用'
+    })
+  }
+  return containers.length ? containers : [{
+    ...base, key: row.key, name: row.name, cpu: null, memory: null, partial: true,
+    status: latest ? '无运行容器' : '待采样'
+  }]
+}
+
+export function rowCountLabel(row: ProjectRow): string {
+  if (row.level === 'root') return row.children!.length + ' 个项目'
+  if (row.level === 'project') return row.children!.filter(child => child.containerId).length + ' 个容器'
+  return (row.children?.length ?? 0) + ' 个部署'
+}
+
+export function rowSites(row: ProjectRow, targets: MonitorOverview[]) {
+  // 总组可能包含不同站点，容器也不一定提供网页。只在项目和部署上展示入口。
+  if (row.level === 'root' || row.deployment) return null
+  const bindings = targets.filter(({ binding }) => row.bindingIds.includes(binding.id)).map(item => item.binding)
+  const urls = [...new Set(bindings.flatMap(binding => binding.siteUrl ? [binding.siteUrl] : []))]
+  return { bindings, urls }
+}
+
+// 直接跳转可携带部署 ID，树中则用容器 ID 区分同一部署下的多条记录。
+export function selectionPath(rows: ProjectRow[], selected?: string): ProjectRow[] {
+  if (!selected) return []
+  for (const row of rows) {
+    if (row.key === selected || row.bindingId === selected) return [row]
+    const path = row.children && selectionPath(row.children, selected)
+    if (path?.length) return [row, ...path]
+  }
+  return []
+}
+
 export function projectRows(
   targets: MonitorOverview[], projects: { id: string; name: string }[], hosts: Host[], now = Date.now()
 ): ProjectRow[] {
+  const byId = new Map(targets.map(item => [item.binding.id, item]))
   const hostsById = new Map(hosts.map(host => [host.id, host]))
   const groups = new Map<string, ProjectRow[]>()
   for (const { binding, latest } of targets) {
@@ -63,7 +121,7 @@ export function projectRows(
       : JSON.stringify([binding.projectId, host ? endpoint(host) : binding.hostId, binding.groupName ?? null])
     const rows = groups.get(key) ?? []
     rows.push({
-      key: binding.id, bindingId: binding.id, projectId: binding.projectId,
+      key: binding.id, bindingId: binding.id, bindingIds: [binding.id], projectId: binding.projectId,
       name: binding.composeProject, environment: binding.environment, hostName: host?.name, groupName: binding.groupName,
       cpu: latest?.cpu_avg_vcpu ?? null, memory: latest?.memory_bytes ?? null, at: latest?.at,
       partial: !latest || latest.cpu_avg_vcpu === null || latest.memory_bytes === null || latest.unavailable_services.length > 0,
@@ -71,13 +129,33 @@ export function projectRows(
     })
     groups.set(key, rows)
   }
-  return Array.from(groups, ([key, rows]) => {
+  const result: ProjectRow[] = []
+  const roots = new Map<string, { name: string; children: ProjectRow[] }>()
+  for (const [key, rows] of groups) {
     const first = rows[0]
+    const path = first.groupName?.split(' > ').map(part => part.trim())
+    if (path?.length === 2 && path[0] && path[1]) {
+      const { hostId } = byId.get(first.key)!.binding
+      const host = hostsById.get(hostId)
+      const rootKey = JSON.stringify(['root', first.projectId, host ? endpoint(host) : hostId, path[0]])
+      const root = roots.get(rootKey) ?? { name: path[0], children: [] }
+      // 资源按部署汇总一次，容器仅用于末级展示，避免重复计算部署磁盘。
+      const project = summarize(key, path[1], rows)
+      project.level = 'project'
+      project.children = rows.flatMap(row => containerRows(row, byId.get(row.key)!.latest))
+      root.children.push(project)
+      roots.set(rootKey, root)
+      continue
+    }
     const projectName = projects.find(project => project.id === first.projectId)?.name ?? first.name
     const name = first.groupName ? projectName + ' · ' + first.groupName : projectName
-    if (rows.length === 1) return { ...first, name }
-    return summarize(key, name, rows)
-  })
+    result.push(rows.length === 1 ? { ...first, name } : summarize(key, name, rows))
+  }
+  for (const [key, root] of roots) {
+    root.children.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+    result.push({ ...summarize(key, root.name, root.children), level: 'root', groupName: root.name })
+  }
+  return result
 }
 
 export type TrendHistory = Pick<MonitorHistory, 'points' | 'bucketSeconds'>

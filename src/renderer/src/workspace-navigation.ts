@@ -36,17 +36,33 @@ export const SETTINGS_DIRECTORY: DirectoryItem[] = [
   { key: 'integrations', label: '外部集成', children: [{ key: 'plane', label: 'Plane' }, { key: 'oa', label: 'Lark / 飞书' }, { key: 'ai', label: 'AI 模型配置' }] },
   { key: 'maintenance', label: '数据与维护', children: [{ key: 'updates', label: '应用更新' }, { key: 'layout', label: '布局恢复' }] }
 ]
+// The workbench itself opens the dashboard. A tool can have several addressable views.
+export const AI_MENU_GROUPS = [
+  { label: '工具', items: [
+    { key: 'assistant', label: 'AI 助手' },
+    { key: 'codex-projects', label: 'Codex' },
+    { key: 'activity', label: 'Cursor' }
+  ] },
+  { label: '配置', items: [{ key: 'services', label: 'AI 服务' }] }
+]
+
+export function aiMenuKey(page: string): string {
+  if (page === 'directories') return 'activity'
+  if (page === 'sessions' || page === 'codex-tasks') return 'codex-projects'
+  return page
+}
+
 export const GLOBAL_DIRECTORY: { key: WorkspaceArea; label: string; footer: boolean; children?: DirectoryItem[] }[] = [
   { key: 'workbench', label: '概览', footer: false },
   { key: 'projects', label: '项目', footer: false },
   { key: 'monitoring', label: '监控', footer: false, children: [...MONITOR_PAGES] },
   { key: 'tasks', label: '任务', footer: false },
-  { key: 'ai', label: 'AI 工作台', footer: false, children: [{ key: 'codex-projects', label: 'Codex 项目' }, { key: 'activity', label: 'Cursor 运行动态' }, { key: 'directories', label: 'Cursor 工作目录' }] },
+  { key: 'ai', label: 'AI 工作台', footer: false, children: AI_MENU_GROUPS.flatMap(group => group.items) },
   { key: 'resources', label: '共享资源', footer: true, children: [{ key: 'services', label: '服务与部署总览' }, { key: 'data-sources', label: '数据库与存储' }, { key: 'docker', label: '本机容器' }] },
   { key: 'toolbox', label: '工具箱', footer: true, children: TOOL_DIRECTORY }, { key: 'settings', label: '设置', footer: true, children: SETTINGS_DIRECTORY }
 ]
 export const projectPage = (projectId: string, page: ProjectPage = 'overview'): ProjectRoute => ({ scope: 'project', projectId, page })
-export const globalPage = (area: WorkspaceArea, page?: string): GlobalRoute => ({ scope: 'global', area, page: page ?? ({ workbench: 'home', projects: 'list', monitoring: 'dashboard', tasks: 'list', ai: 'codex-projects', resources: 'services', toolbox: 'security', settings: 'appearance' }[area]) })
+export const globalPage = (area: WorkspaceArea, page?: string): GlobalRoute => ({ scope: 'global', area, page: page ?? ({ workbench: 'home', projects: 'list', monitoring: 'dashboard', tasks: 'list', ai: 'dashboard', resources: 'services', toolbox: 'security', settings: 'appearance' }[area]) })
 export function findDirectory(items: DirectoryItem[], key: string): DirectoryItem | undefined {
   for (const item of items) { if (item.key === key) return item; const child = item.children && findDirectory(item.children, key); if (child) return child }
 }
@@ -57,7 +73,14 @@ export function directoryParents(items: DirectoryItem[], key: string): string[] 
 export function routeLabel(route: AppRoute): string {
   if (route.scope === 'project') return findDirectory(PROJECT_DIRECTORY, route.page)?.label ?? '项目概览'
   const area = GLOBAL_DIRECTORY.find(item => item.key === route.area)!
-  return findDirectory(area.children ?? [], route.page)?.label ?? (route.page === 'assistant' ? 'AI 对话' : area.label)
+  if (route.area === 'ai') {
+    if (route.page === 'dashboard') return '工作台总览'
+    if (route.page === 'directories') return 'Cursor 工作目录'
+    if (route.page === 'activity') return 'Cursor 运行动态'
+    if (route.page === 'codex-projects') return 'Codex 项目'
+    if (route.page === 'codex-tasks') return 'Codex 编程对话'
+  }
+  return findDirectory(area.children ?? [], route.page)?.label ?? area.label
 }
 export function routeKey(route: AppRoute): string { return JSON.stringify(route) }
 export function legacyRoute(key: AppNavigationKey, projectId?: string | null): AppRoute {
@@ -99,7 +122,7 @@ export function validRoute(value: unknown): value is AppRoute {
   const area = GLOBAL_DIRECTORY.find(item => item.key === route.area)
   return !!area && (
     area.children
-      ? !!findDirectory(area.children, route.page) || route.area === 'ai' && ['assistant', 'sessions'].includes(route.page)
+      ? !!findDirectory(area.children, route.page) || route.area === 'ai' && ['dashboard', 'directories', 'sessions', 'codex-tasks'].includes(route.page)
       : route.page === globalPage(route.area).page || route.area === 'projects' && route.page === 'archived'
   )
 }
@@ -107,6 +130,7 @@ export const workspaceLocationKey = 'forgedesk:workspace-locations:v2'
 export const workspaceLayoutKey = 'forgedesk:workspace-layout:v2'
 
 export function normalizeWorkspaceRoute(route: AppRoute): AppRoute {
+  if (route.scope === 'global' && route.area === 'ai' && route.page === 'assistant' && route.entityId) return { ...route, page: 'codex-tasks' }
   if (route.scope === 'global' && route.area === 'resources' && route.page === 'project-monitor') return { ...route, area: 'monitoring', page: 'projects' }
   if (route.scope === 'global' && route.area === 'ai' && route.page === 'sessions') return { ...route, page: 'codex-projects' }
   if (route.scope === 'project' && ['goals', 'milestones', 'versions'].includes(route.page)) return projectPage(route.projectId)

@@ -56,7 +56,7 @@ export const APP_NAVIGATION_ITEMS: AppNavigationItem[] = [
   { key: 'tools', label: '工具', section: 'work' },
   { key: 'system-monitor', label: '电脑监控', section: 'computer' },
   { key: 'system-info', label: '系统信息', section: 'computer' },
-  { key: 'ai-chat', label: 'AI 对话', section: 'computer' },
+  { key: 'ai-chat', label: 'AI 工作助手', section: 'computer' },
   { key: 'terminal', label: '命令行', section: 'computer' }
 ]
 

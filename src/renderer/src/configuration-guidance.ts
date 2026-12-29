@@ -21,6 +21,7 @@ export type ConfigurationContext = { projectId?: string; repositoryId?: string }
 export type ConfigurationRequest = ConfigurationContext & { target: ConfigurationTarget }
 
 export function isDeploymentAiReady(settings: AiSettingsView): boolean {
+  if (settings.services && settings.services.primary !== 'configured') return settings.enabled
   return Boolean(settings.enabled && (settings.provider === 'codex-cli' || settings.provider === 'cursor-cli' || (settings.apiKeyConfigured && settings.baseUrl.trim() && settings.model.trim())))
 }
 

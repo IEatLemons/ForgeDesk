@@ -1,6 +1,7 @@
 import { LineChartOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { Alert, Button, Card, Col, Descriptions, Empty, Row, Segmented, Select, Space, Statistic, Table, Tag, Typography, theme } from 'antd'
-import { combinedDetails, projectRows, type Host, type ProjectRow, type TrendHistory } from './monitoring-project-rows'
+import { combinedDetails, projectRows, selectionPath, type Host, type ProjectRow, type TrendHistory } from './monitoring-project-rows'
+import { MonitorProjectName } from './monitor-project-name'
 import { MonitorBindingActions } from './monitor-binding-actions'
 import { MonitorBindingDialog } from './monitor-binding-dialog'
 import ReactECharts from 'echarts-for-react'
@@ -96,7 +97,8 @@ function MonitorDetails({ targets, partial, onLatest }: {
       if (pending) return
       pending = true
       if (showLoading) setLoading(true)
-      await Promise.all(bindingIds.map(async (id, index) => {
+      // 总组可能覆盖十多个部署，限制并发并在切换项目后停止派发。
+      async function readBinding(id: string, index: number): Promise<void> {
         try {
           const snapshot = await api.refresh({ id, range })
           if (!active) return
@@ -105,7 +107,10 @@ function MonitorDetails({ targets, partial, onLatest }: {
         } catch (error) {
           if (active) setResults(current => current.map((item, i) => i === index ? { ...item, error: errorMessage(error) } : item))
         }
-      }))
+      }
+      for (let i = 0; active && i < bindingIds.length; i += 3) {
+        await Promise.all(bindingIds.slice(i, i + 3).map((id, offset) => readBinding(id, i + offset)))
+      }
       pending = false
       if (active && showLoading) setLoading(false)
     }
@@ -208,11 +213,10 @@ export function ProjectMonitorPanel({ projects, focusProjectId, focusBindingId }
   const visibleTargets = targets.filter(({ binding }) =>
     (!hostFilter || binding.hostId === hostFilter) && (!focusProjectId || binding.projectId === focusProjectId))
   const rows = projectRows(visibleTargets, projects, hosts)
-  const parent = rows.find(row => row.key === selected || row.children?.some(child => child.key === selected)) ?? rows[0]
-  const target = parent?.children?.find(child => child.key === selected) ?? parent
-  const expandedKeys = parent && parent !== target ? [...new Set([...expanded, parent.key])] : expanded
-  const detailTargets = visibleTargets.filter(({ binding }) => target?.bindingId === binding.id ||
-    target?.children?.some(child => child.bindingId === binding.id))
+  const path = selectionPath(rows, selected)
+  const target = path.at(-1) ?? rows[0]
+  const expandedKeys = [...new Set([...expanded, ...path.slice(0, -1).map(row => row.key)])]
+  const detailTargets = visibleTargets.filter(({ binding }) => target?.bindingIds.includes(binding.id))
 
   const onLatest = useCallback((id: string, latest: MonitorSnapshot['latest']) => {
     setTargets(previous => previous.map(row => row.binding.id === id ? { ...row, latest } : row))
@@ -228,7 +232,7 @@ export function ProjectMonitorPanel({ projects, focusProjectId, focusBindingId }
       </Space>
     </div>
     {loadError ? <Alert showIcon type="error" message={loadError} action={<Button size="small" onClick={() => void reload()}>重试</Button>} /> : null}
-    <Table<ProjectRow> size="small" loading={loading} rowKey="key" pagination={false} dataSource={rows}
+    <Table<ProjectRow> size="small" loading={loading} rowKey="key" pagination={false} dataSource={rows} scroll={{ x: 1150 }}
       expandable={{
         expandedRowKeys: expandedKeys,
         expandRowByClick: true,
@@ -241,13 +245,16 @@ export function ProjectMonitorPanel({ projects, focusProjectId, focusBindingId }
       onRow={row => ({ style: { cursor: 'pointer' }, onClick: () => setSelected(row.key) })}
       locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无已接入的监控项目" /> }}
       columns={[
-        { title: '项目', render: (_, row) => row.children
-          ? <Space size={8}><Typography.Text strong>{row.name}</Typography.Text><Tag>{row.children.length} 个部署</Tag></Space>
-          : <Button type="link" icon={<LineChartOutlined />} onClick={event => {
+        { title: '项目', width: 330, render: (_, row) => <MonitorProjectName row={row} targets={visibleTargets} onEdit={binding => setEditor({ binding })}>
+          <Button type="link" icon={<LineChartOutlined />} onClick={event => {
             event.stopPropagation()
             setSelected(row.key)
-          }} aria-pressed={target?.key === row.key} style={{ paddingInline: 0 }}>{row.name}</Button> },
-        { title: '部署环境', dataIndex: 'environment' },
+          }} aria-pressed={target?.key === row.key} style={{ paddingInline: 0 }}
+            title={row.deployment && [row.deployment, row.containerId].filter(Boolean).join(' · ')}>{row.name}</Button>
+        </MonitorProjectName> },
+        { title: '部署环境', render: (_, row) => <Space wrap size={4}>{row.environment}
+          {row.status && <Tag color="warning">{row.status}</Tag>}
+        </Space> },
         { title: 'SSH 主机', render: (_, row) => row.hostName ?? '连接已移除' },
         { title: 'CPU', render: (_, row) => vcpu(row.cpu) },
         { title: '内存', render: (_, row) => bytes(row.memory) },
@@ -256,7 +263,8 @@ export function ProjectMonitorPanel({ projects, focusProjectId, focusBindingId }
           {row.at && row.partial && <Tag>部分统计</Tag>}
           {row.at && Date.now() - Date.parse(row.at) > 180_000 && <Tag color="warning">缓存</Tag>}
         </Space> },
-        { title: '操作', render: (_, row) => {
+        { title: '容器 ID / 操作', render: (_, row) => {
+          if (row.deployment) return <Typography.Text type="secondary" code>{row.containerId ?? missing}</Typography.Text>
           const binding = visibleTargets.find(item => item.binding.id === row.bindingId)?.binding
           return binding ? <div onClick={event => event.stopPropagation()}>
             <MonitorBindingActions id={binding.id} onEdit={() => setEditor({ binding })} onUnbound={reload} />
@@ -265,11 +273,15 @@ export function ProjectMonitorPanel({ projects, focusProjectId, focusBindingId }
       ]} />
     {target ? <>
       <Descriptions size="small" column={{ xs: 1, sm: 2, lg: 3 }} items={[
-        { label: '项目', children: parent.name },
+        { label: '项目', children: path.length ? path.map(row => row.name).join(' / ') : target.name },
         { label: '环境', children: target.environment },
         { label: 'Compose 项目', children: <Space wrap>{detailTargets.map(({ binding }) =>
           <Typography.Text key={binding.id} code>{binding.composeProject}</Typography.Text>)}</Space> }
       ]} />
+      {target.deployment && detailTargets.length === 1 && <Space>
+        <Typography.Text type="secondary">所属部署 · {target.deployment}</Typography.Text>
+        <MonitorBindingActions id={detailTargets[0].binding.id} onEdit={() => setEditor({ binding: detailTargets[0].binding })} onUnbound={reload} />
+      </Space>}
       <MonitorDetails key={JSON.stringify(detailTargets.map(({ binding }) => [binding.id, binding.sourceId, binding.hostId, binding.composeProject]))}
         targets={detailTargets} partial={target.partial} onLatest={onLatest} />
     </> : null}

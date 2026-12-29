@@ -24,7 +24,7 @@ export function useProjectOperations(projectId: string, autoRefresh = true) {
     const servicesChanged = (event: Event) => {
       if ((event as CustomEvent<string>).detail === projectId && active()) void store.read().then(() => autoRefresh && active() ? store.refresh(true) : undefined)
     }
-    const unsubscribe = window.forgeDesk.onProjectOperationsUpdated(id => { if (id === projectId && active()) void store.read() })
+    const unsubscribe = window.forgeDesk.onProjectOperationsUpdated(id => { if (id === projectId && active()) void store.reload() })
     const timer = window.setInterval(changed, operationsRefreshMs)
     document.addEventListener('visibilitychange', changed)
     window.addEventListener('project-services-changed', servicesChanged)

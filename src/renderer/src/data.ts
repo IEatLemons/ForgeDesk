@@ -1538,6 +1538,7 @@ export type ProjectService = {
   updatedAt: string
   environments: ProjectServiceEnvironment[]
   domains: ProjectServiceDomain[]
+  locallyRemovedDomains?: ProjectServiceDomain[]
 }
 
 export type ProjectServiceInput = {
@@ -1896,6 +1897,7 @@ export type AiSettingsInput = {
 }
 
 export type AiSettingsView = {
+  services?: Omit<import('../../shared/ai-services').AiServicePreferences, 'enabled'>
   enabled: boolean
   provider: 'openai-compatible' | 'openrouter' | 'codex-cli' | 'cursor-cli' | 'codex-local-api'
   baseUrl: string
